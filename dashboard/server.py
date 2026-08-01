@@ -86,15 +86,53 @@ async def add_no_cache_headers(request, call_next):
 
 # === Connection pool (M2.2.6) ===
 # Pool is initialized lazily on first request to avoid blocking module import
-# if Railway is briefly unreachable. minconn=1 keeps the warm connection alive,
-# maxconn=8 covers the burst of concurrent requests during a detail-drawer fetch.
+# if Railway is briefly unreachable, and pre-warmed in the background at
+# startup (see _warm_pool) so the first page load does not pay for it.
+#
+# WHY minconn MATTERS HERE: psycopg2's AbstractConnectionPool opens new
+# connections *while holding the pool lock*, so connection setup is serialized.
+# The dashboard fires ~7 requests in one burst on first paint; with minconn=1
+# that burst opened 6 connections one after another at ~1.3s each (TLS + auth
+# to Railway), and every one of those requests blocked until the last was
+# ready — measured ~10.5s to first KPI even though each query answers in
+# ~250ms. Opening them up front, off the request path, is the actual fix.
 _pool: ThreadedConnectionPool | None = None
+_pool_lock = _threading.Lock()
+
+# maxconn must cover the worst case: every in-flight request now holds ONE
+# connection for its whole duration (see with_shared_conn), not one per query.
+# Uvicorn's sync threadpool is the real concurrency bound, so keep this at or
+# above the number of requests the dashboard fires in a burst (~10 on the
+# Operations tab).
+_POOL_MAX = int(os.getenv("RAYON_DB_POOL_MAX", "16"))
+_POOL_MIN = int(os.getenv("RAYON_DB_POOL_MIN", "8"))
+
+# Without these a single slow query pins a pool slot forever and a dead
+# Railway connection blocks the request instead of failing fast.
+_CONNECT_TIMEOUT = int(os.getenv("RAYON_DB_CONNECT_TIMEOUT", "8"))
+_STATEMENT_TIMEOUT_MS = int(os.getenv("RAYON_DB_STATEMENT_TIMEOUT_MS", "20000"))
 
 
 def _get_pool() -> ThreadedConnectionPool:
     global _pool
     if _pool is None:
-        _pool = ThreadedConnectionPool(minconn=1, maxconn=8, dsn=DB_URL)
+        # Double-checked under a lock: two concurrent first requests would
+        # otherwise each build a pool and one would be orphaned (leaking its
+        # minconn connections).
+        with _pool_lock:
+            if _pool is None:
+                if not DB_URL:
+                    raise RuntimeError(
+                        "RAYON_DATABASE_URL is not set. The dashboard reads the "
+                        "Ana DB only — see docs/DATABASE_CONVENTIONS.md."
+                    )
+                _pool = ThreadedConnectionPool(
+                    minconn=_POOL_MIN,
+                    maxconn=_POOL_MAX,
+                    dsn=DB_URL,
+                    connect_timeout=_CONNECT_TIMEOUT,
+                    options=f"-c statement_timeout={_STATEMENT_TIMEOUT_MS}",
+                )
     return _pool
 
 
@@ -123,13 +161,47 @@ class _PooledConn:
         if self.conn is None:
             return
         # In autocommit mode there is no open transaction to commit or roll
-        # back. We just return the connection to the pool.
-        self.pool.putconn(self.conn)
+        # back. We just return the connection to the pool — unless it died.
+        # Railway drops idle connections; handing a closed/broken one to the
+        # next caller turns one transient failure into a run of them.
+        broken = self.conn.closed != 0
+        if not broken and exc_type is not None:
+            # A failed statement can leave the session unusable (e.g. the
+            # server terminated it). Cheap probe; discard if it does not answer.
+            try:
+                with self.conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+            except Exception:
+                broken = True
+        self.pool.putconn(self.conn, close=broken)
         self.conn = None
 
 
 def _conn():
     return _PooledConn()
+
+
+@app.on_event("startup")
+def _warm_pool() -> None:
+    """Open the pool off the request path, in a daemon thread.
+
+    Startup must not block (and must not crash the process) if Railway is
+    briefly unreachable — on failure the pool is reset so the normal lazy path
+    retries on the next request.
+    """
+    def _warm() -> None:
+        global _pool
+        import logging
+        log = logging.getLogger(__name__)
+        try:
+            _get_pool()
+            log.info("DB pool pre-warmed (minconn=%d, maxconn=%d)", _POOL_MIN, _POOL_MAX)
+        except Exception as exc:
+            log.warning("DB pool pre-warm failed (%s) — will retry lazily", exc)
+            with _pool_lock:
+                _pool = None
+
+    _threading.Thread(target=_warm, name="db-pool-warm", daemon=True).start()
 
 
 @app.on_event("shutdown")
@@ -179,8 +251,16 @@ def with_shared_conn(fn):
         holder = _begin_shared_conn()
         try:
             return fn(*args, **kwargs)
+        except BaseException as exc:
+            # Pass the exception through so __exit__ health-probes the
+            # connection before returning it: a statement that failed may have
+            # left the session unusable for the next request.
+            _end_shared_conn(holder, type(exc), exc, exc.__traceback__)
+            holder = None
+            raise
         finally:
-            _end_shared_conn(holder)
+            if holder is not None:
+                _end_shared_conn(holder)
     return wrapper
 
 
@@ -210,49 +290,72 @@ def _one(sql: str, params=None):
 # ── /api/stats ─────────────────────────────────────────────────────────────────
 
 @app.get("/api/stats")
+@with_shared_conn
 def stats():
     cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
 
-    signal_count = _one(
-        "SELECT COUNT(*)::int AS n FROM market_signals WHERE detected_at >= %s",
-        [cutoff],
-    ).get("n", 0)
-
-    competitor_count = _one(
-        "SELECT COUNT(*)::int AS n FROM entities WHERE category = 'competitor'",
-    ).get("n", 0)
-
-    latest_poly = _one(
-        """SELECT price::float AS price_rmb, price_usd::float AS price_usd,
-                  change_7d::float AS change_7d
-           FROM price_metrics_daily
-           WHERE material = 'polyester_fdy' AND frequency = 'daily'
-           ORDER BY metric_date DESC LIMIT 1""",
+    # Six independent scalar lookups over four tables. They used to be six
+    # statements, i.e. six network round-trips to Railway (~250ms each) to
+    # produce eleven numbers — that latency, not query cost, was what made the
+    # header KPIs take seconds to appear. Postgres evaluates the CTEs and
+    # scalar subqueries below in one pass; the results are unchanged.
+    row = _one(
+        """
+        WITH poly AS (
+            SELECT price::float     AS price_rmb,
+                   price_usd::float AS price_usd,
+                   change_7d::float AS change_7d
+            FROM price_metrics_daily
+            WHERE material = 'polyester_fdy' AND frequency = 'daily'
+            ORDER BY metric_date DESC LIMIT 1
+        ),
+        pta AS (
+            SELECT momentum_score::float AS momentum
+            FROM price_metrics_daily
+            WHERE material = 'pta' AND frequency = 'daily'
+            ORDER BY metric_date DESC LIMIT 1
+        ),
+        hs AS (
+            SELECT to_char(period,'YYYY-MM')     AS period,
+                   (SUM(value_usd)/1e6)::float   AS value_mn
+            FROM trade_flows
+            WHERE hs_code = '5407' AND flow_direction = 'export'
+              AND partner_country IS NOT NULL
+              AND period = (SELECT MAX(period) FROM trade_flows
+                            WHERE hs_code='5407' AND flow_direction='export')
+            GROUP BY period
+        )
+        SELECT
+            (SELECT COUNT(*)::int FROM market_signals
+              WHERE detected_at >= %(cutoff)s)                       AS signal_count,
+            (SELECT COUNT(*)::int FROM entities
+              WHERE category = 'competitor')                          AS competitor_count,
+            (SELECT COUNT(*)::int FROM price_intelligence_signals
+              WHERE signal_date >= NOW() - INTERVAL '7 days'
+                AND suppressed = FALSE)                               AS price_signals_active,
+            (SELECT price_rmb FROM poly)                              AS price_rmb,
+            (SELECT price_usd FROM poly)                              AS price_usd,
+            (SELECT change_7d FROM poly)                              AS change_7d,
+            (SELECT period   FROM hs)                                 AS hs_period,
+            (SELECT value_mn FROM hs)                                 AS hs_value_mn,
+            (SELECT momentum FROM pta)                                AS pta_momentum
+        """,
+        {"cutoff": cutoff},
     )
 
-    hs5407_export = _one(
-        """SELECT to_char(period,'YYYY-MM') AS period,
-                  (SUM(value_usd)/1e6)::float AS value_mn
-           FROM trade_flows
-           WHERE hs_code = '5407' AND flow_direction = 'export'
-             AND partner_country IS NOT NULL
-             AND period = (SELECT MAX(period) FROM trade_flows
-                           WHERE hs_code='5407' AND flow_direction='export')
-           GROUP BY period""",
-    )
-
-    price_signals_active = _one(
-        """SELECT COUNT(*)::int AS n FROM price_intelligence_signals
-           WHERE signal_date >= NOW() - INTERVAL '7 days' AND suppressed = FALSE""",
-    ).get("n", 0)
-
-    pta_row = _one(
-        """SELECT momentum_score::float AS momentum
-           FROM price_metrics_daily
-           WHERE material = 'pta' AND frequency = 'daily'
-           ORDER BY metric_date DESC LIMIT 1""",
-    )
-    pta_momentum = pta_row.get("momentum")
+    signal_count         = row.get("signal_count") or 0
+    competitor_count     = row.get("competitor_count") or 0
+    price_signals_active = row.get("price_signals_active") or 0
+    latest_poly = {
+        "price_rmb": row.get("price_rmb"),
+        "price_usd": row.get("price_usd"),
+        "change_7d": row.get("change_7d"),
+    }
+    hs5407_export = {
+        "period":   row.get("hs_period"),
+        "value_mn": row.get("hs_value_mn"),
+    }
+    pta_momentum = row.get("pta_momentum")
     if pta_momentum is not None:
         if pta_momentum > 0.1:   polyester_pressure = "rising"
         elif pta_momentum < -0.1: polyester_pressure = "falling"
@@ -357,57 +460,74 @@ def signals(
 # ── /api/signal_stats ──────────────────────────────────────────────────────────
 
 @app.get("/api/signal_stats")
+@with_shared_conn
 def signal_stats():
     cutoff_7d  = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
     cutoff_30d = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
 
-    # All counts use DISTINCT source_id to match the deduplication in /api/signals
-    high_impact_7d = _one(
-        """SELECT COUNT(DISTINCT source_id)::int AS n FROM market_signals
-           WHERE detected_at >= %s AND impact_score >= 60""",
-        [cutoff_7d],
-    ).get("n", 0)
-
-    critical_count = _one(
-        """SELECT COUNT(DISTINCT source_id)::int AS n FROM market_signals
-           WHERE detected_at >= %s AND impact_score >= 80""",
-        [cutoff_7d],
-    ).get("n", 0)
-
-    cost_pressure_count = _one(
-        """SELECT COUNT(DISTINCT source_id)::int AS n FROM market_signals
-           WHERE detected_at >= %s AND signal_category = 'COST_IMPACT'""",
-        [cutoff_30d],
-    ).get("n", 0)
-
-    risk_count = _one(
-        """SELECT COUNT(DISTINCT source_id)::int AS n FROM market_signals
-           WHERE detected_at >= %s AND action_tag = 'RISK'""",
-        [cutoff_30d],
-    ).get("n", 0)
-
-    opportunity_count = _one(
-        """SELECT COUNT(DISTINCT source_id)::int AS n FROM market_signals
-           WHERE detected_at >= %s AND action_tag = 'OPPORTUNITY'""",
-        [cutoff_30d],
-    ).get("n", 0)
-
-    top_themes = _rows(
-        """SELECT theme, COUNT(DISTINCT source_id)::int AS count
+    # All counts use DISTINCT source_id to match the deduplication in /api/signals.
+    #
+    # These were five separate statements over the same table. Against Railway
+    # each one costs a full network round-trip (~250ms), so the endpoint spent
+    # ~1.3s waiting on the wire to compute five numbers from one scan. FILTER
+    # gives identical results in a single round-trip.
+    counts = _one(
+        """SELECT
+               COUNT(DISTINCT source_id) FILTER (
+                   WHERE detected_at >= %(c7)s  AND impact_score >= 60
+               )::int AS high_impact_7d,
+               COUNT(DISTINCT source_id) FILTER (
+                   WHERE detected_at >= %(c7)s  AND impact_score >= 80
+               )::int AS critical_count,
+               COUNT(DISTINCT source_id) FILTER (
+                   WHERE detected_at >= %(c30)s AND signal_category = 'COST_IMPACT'
+               )::int AS cost_pressure_count,
+               COUNT(DISTINCT source_id) FILTER (
+                   WHERE detected_at >= %(c30)s AND action_tag = 'RISK'
+               )::int AS risk_count,
+               COUNT(DISTINCT source_id) FILTER (
+                   WHERE detected_at >= %(c30)s AND action_tag = 'OPPORTUNITY'
+               )::int AS opportunity_count
            FROM market_signals
-           WHERE detected_at >= %s AND theme IS NOT NULL
-           GROUP BY theme ORDER BY count DESC LIMIT 5""",
-        [cutoff_30d],
+           WHERE detected_at >= %(c30)s""",
+        {"c7": cutoff_7d, "c30": cutoff_30d},
     )
+    high_impact_7d      = counts.get("high_impact_7d") or 0
+    critical_count      = counts.get("critical_count") or 0
+    cost_pressure_count = counts.get("cost_pressure_count") or 0
+    risk_count          = counts.get("risk_count") or 0
+    opportunity_count   = counts.get("opportunity_count") or 0
 
-    cat_rows = _rows(
-        """SELECT signal_category, COUNT(DISTINCT source_id)::int AS count
-           FROM market_signals
-           WHERE detected_at >= %s AND signal_category IS NOT NULL
-           GROUP BY signal_category ORDER BY count DESC""",
-        [cutoff_30d],
+    # Two more scans of the same table, two more round-trips. Aggregate both
+    # into one statement and let Postgres return them as JSON. Ordering is
+    # preserved inside each json_agg by its own ORDER BY.
+    grouped = _one(
+        """
+        WITH scoped AS (
+            SELECT source_id, theme, signal_category
+            FROM market_signals
+            WHERE detected_at >= %(c30)s
+        ),
+        themes AS (
+            SELECT theme, COUNT(DISTINCT source_id)::int AS count
+            FROM scoped WHERE theme IS NOT NULL
+            GROUP BY theme ORDER BY count DESC LIMIT 5
+        ),
+        cats AS (
+            SELECT signal_category, COUNT(DISTINCT source_id)::int AS count
+            FROM scoped WHERE signal_category IS NOT NULL
+            GROUP BY signal_category ORDER BY count DESC
+        )
+        SELECT
+            COALESCE((SELECT json_agg(json_build_object('theme', theme, 'count', count))
+                      FROM themes), '[]'::json)                       AS top_themes,
+            COALESCE((SELECT json_object_agg(signal_category, count)
+                      FROM cats), '{}'::json)                         AS category_breakdown
+        """,
+        {"c30": cutoff_30d},
     )
-    category_breakdown = {r["signal_category"]: r["count"] for r in cat_rows}
+    top_themes         = grouped.get("top_themes") or []
+    category_breakdown = grouped.get("category_breakdown") or {}
 
     return {
         "high_impact_7d":       high_impact_7d,
@@ -423,6 +543,7 @@ def signal_stats():
 # ── /api/prices ────────────────────────────────────────────────────────────────
 
 @app.get("/api/prices")
+@with_shared_conn
 def prices():
     """
     Query price_metrics_daily (gold layer) for all daily-frequency materials.
@@ -653,6 +774,7 @@ def price_signals_auto():
 # ── /api/exports ───────────────────────────────────────────────────────────────
 
 @app.get("/api/exports")
+@with_shared_conn
 def exports(
     hs_code: str = Query("5407"),
     months: int = Query(12, ge=1, le=60),
@@ -877,6 +999,7 @@ def exports_drilldown(
 # ── /api/exports/winners_losers ────────────────────────────────────────
 
 @app.get("/api/exports/winners_losers")
+@with_shared_conn
 def exports_winners_losers(
     months_window:    int   = Query(6,      ge=3, le=12),
     top_n:            int   = Query(7,      ge=3, le=20),
@@ -1070,6 +1193,7 @@ def texhibition_landscape(
 # ── /api/lescon ────────────────────────────────────────────────────────────────
 
 @app.get("/api/lescon")
+@with_shared_conn
 def lescon(months: int = Query(24, ge=1, le=120)):
     by_fabric = _rows(
         """SELECT COALESCE(NULLIF(TRIM(fabric_type),''),'Unknown') AS fabric_type,
@@ -1191,6 +1315,7 @@ def get_yarn_master():
 # ── /api/yarn_pressure ─────────────────────────────────────────────────────────
 
 @app.get("/api/yarn_pressure")
+@with_shared_conn
 def get_yarn_pressure():
     """
     For each yarn, returns estimated cost pressure based on primary driver,
@@ -2359,6 +2484,7 @@ def counterparty_detail(
 # ── /api/price_intelligence_stats ──────────────────────────────────────────────
 
 @app.get("/api/price_intelligence_stats")
+@with_shared_conn
 def price_intelligence_stats():
     """
     KPI strip data for the Price Intelligence sub-tab.
