@@ -1,28 +1,32 @@
 /* ── Rayon Intelligence — app.js ─────────────────────────────────────────── */
 
+/* Chart color + layout now come from viz.v7.js (window.RVIZ). The palette
+   there is validator-checked against this dashboard's chart surface; the
+   ad-hoc five that used to live here failed CVD separation (orange<->green
+   dE 5.7 deutan — the Dye vs Greige pair in the stacked procurement bars).
+   Do not reintroduce raw hex here; add a slot to RVIZ.CAT instead. */
 const C = {
-  bg:     '#0d1117',
-  card:   '#161b22',
-  border: '#30363d',
-  text:   '#e6edf3',
-  muted:  '#8b949e',
-  blue:   '#58a6ff',
-  green:  '#3fb950',
-  orange: '#f0883e',
-  red:    '#f85149',
-  purple: '#bc8cff',
+  bg:     RVIZ.INK.plane,
+  card:   RVIZ.INK.surface,
+  border: RVIZ.INK.grid,
+  text:   RVIZ.INK.primary,
+  muted:  RVIZ.INK.muted,
+  /* Series slots, in fixed order. Names kept for call-site compatibility. */
+  blue:   RVIZ.CAT[0],
+  orange: RVIZ.CAT[1],
+  green:  RVIZ.CAT[2],
+  yellow: RVIZ.CAT[3],
+  magenta:RVIZ.CAT[4],
+  purple: RVIZ.CAT[6],
+  /* Status — reserved. Never assign these to a data series. */
+  red:    RVIZ.STATUS.critical,
+  good:   RVIZ.STATUS.good,
+  warning:RVIZ.STATUS.warning,
 };
 
-const PLOTLY_BASE = {
-  paper_bgcolor: C.card,
-  plot_bgcolor:  C.card,
-  font: { color: C.muted, family: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', size: 11 },
-  margin: { l: 10, r: 16, t: 10, b: 10 },
-  xaxis: { gridcolor: C.border, linecolor: C.border, tickfont: { color: C.muted }, zerolinecolor: C.border },
-  yaxis: { gridcolor: C.border, linecolor: C.border, tickfont: { color: C.muted }, zerolinecolor: C.border },
-};
+const PLOTLY_BASE = RVIZ.layout();
 
-const PLOTLY_CONFIG = { displayModeBar: false, responsive: true };
+const PLOTLY_CONFIG = RVIZ.CONFIG;
 
 const COUNTRY_NAMES = {
   US:'USA', DE:'Germany', NL:'Netherlands', GB:'UK', FR:'France', IT:'Italy',
@@ -58,11 +62,11 @@ const POLY_MATS = [
   // PI-1.5: PTA added (upstream trigger of polyester chain).
   // PI-1.5b: order now reflects branch structure, not the false linear chain.
   //   PTA -> PSF (staple) -> POY -> DTY (filament main) -> FDY (parallel)
-  { key: 'pta',                    color: '#22c1c3',  label: 'PTA' },
-  { key: 'polyester_staple_fiber', color: C.blue,     label: 'PSF' },
-  { key: 'polyester_poy',          color: C.green,    label: 'POY' },
-  { key: 'polyester_dty',          color: '#a371f7',  label: 'DTY' },
-  { key: 'polyester_fdy',          color: C.orange,   label: 'FDY' },
+  { key: 'pta',                    color: RVIZ.CAT[0], label: 'PTA' },
+  { key: 'polyester_staple_fiber', color: RVIZ.CAT[1], label: 'PSF' },
+  { key: 'polyester_poy',          color: RVIZ.CAT[2], label: 'POY' },
+  { key: 'polyester_dty',          color: RVIZ.CAT[3], label: 'DTY' },
+  { key: 'polyester_fdy',          color: RVIZ.CAT[4], label: 'FDY' },
 ];
 
 // PI-2a: MATERIAL_TYPE — role of each tracked material in Rayon's procurement.
@@ -123,24 +127,24 @@ const ALL_PRICE_MATS = [
 // downstream of POY. POLY_CHAIN kept as a derived flat list because lag-row
 // rendering and a few helpers still iterate over the chain in display order.
 const POLY_TOPOLOGY = {
-  root: { key: 'pta', label: 'PTA', color: '#22c1c3' },
+  root: { key: 'pta', label: 'PTA', color: RVIZ.CAT[0] },
   branches: {
     staple: {
       label: 'Staple branch',
       nodes: [
-        { key: 'polyester_staple_fiber', label: 'PSF', color: C.blue },
+        { key: 'polyester_staple_fiber', label: 'PSF', color: RVIZ.CAT[1] },
       ],
     },
     filament: {
       label: 'Filament branch',
       main: [
-        { key: 'polyester_poy', label: 'POY', color: C.green },
-        { key: 'polyester_dty', label: 'DTY', color: '#a371f7' },
+        { key: 'polyester_poy', label: 'POY', color: RVIZ.CAT[2] },
+        { key: 'polyester_dty', label: 'DTY', color: RVIZ.CAT[3] },
       ],
       parallel: {
         label: 'Parallel filament',
         nodes: [
-          { key: 'polyester_fdy', label: 'FDY', color: C.orange },
+          { key: 'polyester_fdy', label: 'FDY', color: RVIZ.CAT[4] },
         ],
       },
     },
@@ -181,6 +185,10 @@ function initNav() {
       const sec = document.getElementById('section-' + el.dataset.section);
       if (sec) sec.classList.add('active');
       lazyLoad(el.dataset.section);
+      // Plotly sizes to a display:none container as 0-wide and never recovers
+      // on its own — that is why panels rendered at ~45% width with a dead
+      // right gutter. Re-measure once the section is actually visible.
+      if (sec) requestAnimationFrame(() => RVIZ.resizeIn(sec));
     });
   });
 
@@ -191,6 +199,7 @@ function initNav() {
       btn.classList.add('active');
       const sub = document.getElementById('sub-' + btn.dataset.sub);
       if (sub) sub.classList.add('active');
+      if (sub) requestAnimationFrame(() => RVIZ.resizeIn(sub));
       // loadProcurementKpis hook (M2.2.2)
       if (btn.dataset.sub === 'ops-procurement' && typeof loadProcurementKpis === 'function') {
         if (!window._procKpisLoaded) {
@@ -563,14 +572,8 @@ function initSignalsSection() {
   }
 }
 
-const PRICE_CHART_LAYOUT = {
-  paper_bgcolor: '#161b22',
-  plot_bgcolor:  '#161b22',
-  font: { color: '#8b949e', family: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', size: 11 },
-  margin: { l: 40, r: 20, t: 10, b: 40 },
-  xaxis: { gridcolor: '#30363d', linecolor: '#30363d', tickfont: { color: '#8b949e' }, zerolinecolor: '#30363d' },
-  yaxis: { gridcolor: '#30363d', linecolor: '#30363d', tickfont: { color: '#8b949e' }, zerolinecolor: '#30363d' },
-};
+/* Price charts are time series -> crosshair + unified tooltip. */
+const PRICE_CHART_LAYOUT = RVIZ.timeLayout({ margin: { l: 56, r: 20, t: 28, b: 40 } });
 
 async function loadPriceDashboard() {
   _loadEarlyWarningBar();
@@ -860,7 +863,7 @@ function _updateRateNote(data) {
 
 function _renderPolyesterFamily(data, mode) {
   const traces = [];
-  const hoverFmt = _currency === 'usd' ? '$.2f' : ',.0f';
+  const hoverFmt = _currency === 'usd' ? '$~s' : ',.0f';
 
   if (mode === 'price') {
     POLY_MATS.forEach(m => {
@@ -909,7 +912,7 @@ function _renderPolyesterFamily(data, mode) {
   } else if (mode === 'spread') {
     const pairs = [
       { matA: 'polyester_staple_fiber', matB: 'polyester_fdy',  label: 'FDY − PSF', color: C.orange },
-      { matA: 'polyester_poy',          matB: 'polyester_dty',  label: 'DTY − POY', color: '#a371f7' },
+      { matA: 'polyester_poy',          matB: 'polyester_dty',  label: 'DTY − POY', color: RVIZ.CAT[1] },
     ];
     pairs.forEach(({ matA, matB, label, color }) => {
       const dA = data[matA], dB = data[matB];
@@ -940,10 +943,12 @@ function _renderPolyesterFamily(data, mode) {
     },
     yaxis: {
       ...PRICE_CHART_LAYOUT.yaxis,
-      tickformat: mode === 'normalize' ? '.0f' : (_currency === 'usd' ? '$.2f' : ',d'),
+      tickformat: mode === 'normalize' ? '.0f' : (_currency === 'usd' ? '$~s' : ',d'),
       title: { text: yUnit, font: { color: C.muted, size: 11 } },
     },
-    legend: { bgcolor: 'rgba(0,0,0,0)', font: { color: C.muted, size: 11 } },
+    // Spread, don't replace — a bare object here would drop the shared
+    // legend's orientation/anchor and drop it back into the right gutter.
+    legend: { ...PRICE_CHART_LAYOUT.legend },
     showlegend: true,
   };
 
@@ -1039,10 +1044,10 @@ function _renderSecondaryCharts(data) {
   _renderCottonPanel(data);
 
   _renderMultiLine('chart-nylon', [
-    { key: 'pa6_chip',      color: C.blue,   label: 'PA6 Chip' },
-    { key: 'pa66_chip',     color: C.orange, label: 'PA66 Chip' },
-    { key: 'polyamide_fdy', color: C.purple, label: 'Nylon FDY' },
-    { key: 'adipic_acid',   color: '#56d364',label: 'Adipic Acid (leading)' },
+    { key: 'pa6_chip',      color: RVIZ.CAT[0], label: 'PA6 Chip' },
+    { key: 'pa66_chip',     color: RVIZ.CAT[1], label: 'PA66 Chip' },
+    { key: 'polyamide_fdy', color: RVIZ.CAT[2], label: 'Nylon FDY' },
+    { key: 'adipic_acid',   color: RVIZ.CAT[3], label: 'Adipic Acid (leading)' },
   ], data);
 }
 
@@ -1087,15 +1092,15 @@ function _renderCottonPanel(data) {
     _xRange = [_firsts[0], _lasts[0]];
   }
   _renderMultiLine('chart-cotton-spot', [
-    { key: 'cotton_lint', color: C.orange, label: 'SunSirs China Spot (USD/t)' },
+    { key: 'cotton_lint', color: RVIZ.CAT[0], label: 'SunSirs China Spot (USD/t)' },
   ], data, _xRange);
   _renderMultiLine('chart-cotton-futures', [
-    { key: 'cotton_lint_futures', color: C.blue, label: 'ICE Futures (USD/t)' },
+    { key: 'cotton_lint_futures', color: RVIZ.CAT[1], label: 'ICE Futures (USD/t)' },
   ], data, _xRange);
 }
 
 function _renderMultiLine(elId, mats, data, xRangeOverride) {
-  const hoverFmt = _currency === 'usd' ? '$.2f' : ',.0f';
+  const hoverFmt = _currency === 'usd' ? '$~s' : ',.0f';
   const traces = mats.map(m => {
     const d = data[m.key];
     if (!d || !d.series.length) return null;
@@ -1129,15 +1134,13 @@ function _renderMultiLine(elId, mats, data, xRangeOverride) {
         const end   = ld.sort().reverse()[0];
         return { xaxis: { range: [start, end], autorange: false } };
       })(),
-      // PI-1.6: pin legend top-right so it sits in the upper corner of the plot.
-      legend: { x: 1, xanchor: 'right', y: 1, yanchor: 'top' },
     ...PRICE_CHART_LAYOUT,
     height: 320,
     yaxis: {
       ...PRICE_CHART_LAYOUT.yaxis,
-      tickformat: _currency === 'usd' ? '$.2f' : ',d',
+      tickformat: _currency === 'usd' ? '$~s' : ',d',
     },
-    legend: { bgcolor: 'rgba(0,0,0,0)', font: { color: C.muted, size: 10 } },
+    legend: { ...PLOTLY_BASE.legend },
     showlegend: true,
   }, PLOTLY_CONFIG);
   // PI-1.7c: resize after paint — flex container height isn't
@@ -1902,7 +1905,7 @@ function renderExports(data, hs) {
     Plotly.newPlot('chart-destinations', [{
       x: vals, y: countries,
       type: 'bar', orientation: 'h',
-      marker: { color: C.blue, opacity: 0.85 },
+      marker: { color: C.blue },
       text: vals.map(v => `$${v.toFixed(1)}M`),
       textposition: 'outside',
       textfont: { color: C.muted, size: 10 },
@@ -1932,7 +1935,7 @@ function renderExports(data, hs) {
       {
         x: sht.periods, y: sht.rolling_3m_mn,
         name: '3M rolling', type: 'scatter', mode: 'lines',
-        line: { color: C.blue, width: 3, shape: 'spline' },
+        line: { color: RVIZ.CAT[0], width: 2, shape: 'linear' },
         hovertemplate: '%{x}: $%{y:.1f}M<extra></extra>',
       }
     ];
@@ -1940,9 +1943,9 @@ function renderExports(data, hs) {
       ...PLOTLY_BASE,
       height: 320,
       margin: { l: 48, r: 12, t: 12, b: 36 },
-      xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -30 },
+      xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
       yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', ticksuffix: 'M', title: { text: 'USD million', font: { color: C.muted, size: 10 } } },
-      legend: { bgcolor: 'rgba(0,0,0,0)', font: { color: C.muted, size: 11 }, orientation: 'h', y: -0.2 },
+      legend: { ...PLOTLY_BASE.legend },
     }, PLOTLY_CONFIG);
   }
 
@@ -2048,7 +2051,7 @@ function renderDrilldown(data) {
   document.getElementById('drilldown-context').textContent =
     `— HS ${hs} → ${ctryName}`;
   document.getElementById('drilldown-chart-title').textContent =
-    `Trend — HS ${hs} to ${ctryName} (value $M + share % dual axis)`;
+    `Trend — HS ${hs} to ${ctryName} (value $M and share %, shared time axis)`;
 
   const yoy = kpi.yoy_pct;
   const yoyClass = yoy == null ? 'stat-neutral' : (yoy >= 0 ? 'stat-up' : 'stat-down');
@@ -2086,37 +2089,46 @@ function renderDrilldown(data) {
   const values  = trend.map(r => r.value_mn);
   const shares  = trend.map(r => r.share_pct);
 
+  /* Value ($M) and share (%) are different scales. A dual y-axis lets the
+     reader "see" a crossover that is an artifact of two arbitrary scalings,
+     so this is two stacked panels sharing one x-axis instead — same
+     comparison, no invented relationship. */
   Plotly.newPlot('chart-drilldown', [
     {
       x: periods, y: values, name: 'Value $M',
       type: 'scatter', mode: 'lines+markers',
-      line: { color: C.blue, width: 2.5, shape: 'spline' },
-      marker: { size: 6, color: C.blue },
+      line: { color: RVIZ.CAT[0], width: 2, shape: 'linear' },
+      marker: { size: 8, color: RVIZ.CAT[0], line: { color: RVIZ.INK.surface, width: 2 } },
       yaxis: 'y',
       hovertemplate: '%{x}: $%{y:.2f}M<extra></extra>',
     },
     {
       x: periods, y: shares, name: 'Share %',
       type: 'scatter', mode: 'lines',
-      line: { color: C.orange, width: 2, dash: 'dot' },
+      line: { color: RVIZ.CAT[1], width: 2, shape: 'linear' },
       yaxis: 'y2',
       hovertemplate: '%{x}: %{y:.1f}%<extra></extra>',
     }
   ], {
     ...PLOTLY_BASE,
-    height: 340,
-    margin: { l: 55, r: 55, t: 12, b: 50 },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -30 },
-    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', ticksuffix: 'M', title: { text: 'Value (USD M)', font: { color: C.blue, size: 10 } } },
+    height: 380,
+    margin: { l: 62, r: 20, t: 28, b: 44 },
+    hovermode: 'x unified',
+    // One x-axis, drawn under the lower panel; both panels read the same dates.
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8, anchor: 'y2' },
+    yaxis: {
+      ...PLOTLY_BASE.yaxis,
+      domain: [0.56, 1], anchor: 'x',
+      tickprefix: '$', ticksuffix: 'M',
+      title: { text: 'Value (USD M)', font: { color: RVIZ.INK.muted, size: 10 } },
+    },
     yaxis2: {
       ...PLOTLY_BASE.yaxis,
-      title: { text: 'Share %', font: { color: C.orange, size: 10 } },
-      overlaying: 'y',
-      side: 'right',
+      domain: [0, 0.40], anchor: 'x',
       ticksuffix: '%',
-      showgrid: false,
+      title: { text: 'Share %', font: { color: RVIZ.INK.muted, size: 10 } },
     },
-    legend: { bgcolor: 'rgba(0,0,0,0)', font: { color: C.muted, size: 11 }, orientation: 'h', y: -0.18 },
+    legend: { ...PLOTLY_BASE.legend },
   }, PLOTLY_CONFIG);
 }
 
@@ -2385,7 +2397,7 @@ function renderLescon(data) {
     Plotly.newPlot('chart-lescon-fabric', [{
       x: revs, y: labels,
       type: 'bar', orientation: 'h',
-      marker: { color: C.blue, opacity: 0.85 },
+      marker: { color: C.blue },
       text: revs.map(v => `$${(v/1000).toFixed(0)}K`),
       textposition: 'outside',
       textfont: { color: C.muted, size: 10 },
@@ -2413,7 +2425,7 @@ function renderLescon(data) {
       ...PLOTLY_BASE,
       height: 320,
       margin: { l: 52, r: 12, t: 12, b: 36 },
-      xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -30 },
+      xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
       yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', tickformat: '~s' },
     }, PLOTLY_CONFIG);
   }
@@ -2440,7 +2452,7 @@ function renderYarn(data) {
     x: rows.map(r => String(r.year)),
     y: rows.map(r => r.avg_cost || 0),
     type: 'bar',
-    marker: { color: C.orange, opacity: 0.85 },
+    marker: { color: C.orange },
     text: rows.map(r => `$${(r.avg_cost||0).toFixed(2)}`),
     textposition: 'outside',
     textfont: { color: C.muted, size: 11 },
@@ -2465,7 +2477,7 @@ function renderOrders(data) {
   Plotly.newPlot('chart-suppliers', [{
     x: counts, y: labels,
     type: 'bar', orientation: 'h',
-    marker: { color: C.purple, opacity: 0.85 },
+    marker: { color: C.purple },
     text: counts.map(String),
     textposition: 'outside',
     textfont: { color: C.muted, size: 10 },
@@ -2947,11 +2959,15 @@ function renderOpsProcurementChart(payload) {
     'raw_material_yarn', 'raw_material_chemical',
     'raw_material_dye', 'raw_material_greige_fabric',
   ];
+  /* Stack order == trace order. Colors must be CONSECUTIVE CAT slots so the
+     adjacent pairs are the ones the validator cleared. Picking slots by
+     'what feels right' reintroduces the failure: yarn(blue)+chemical(violet)
+     measured dE 1.9 protan / 9.8 normal-vision — indistinguishable. */
   const colorMap = {
-    raw_material_yarn:           C.blue,
-    raw_material_chemical:       C.purple,
-    raw_material_dye:            C.orange,
-    raw_material_greige_fabric:  C.green,
+    raw_material_yarn:           RVIZ.CAT[0],
+    raw_material_chemical:       RVIZ.CAT[1],
+    raw_material_dye:            RVIZ.CAT[2],
+    raw_material_greige_fabric:  RVIZ.CAT[3],
   };
   const labelMap = {
     raw_material_yarn:           'Yarn',
@@ -2970,19 +2986,19 @@ function renderOpsProcurementChart(payload) {
       y: months.map(m => byMonth[m] || 0),
       name: labelMap[bucket] || bucket,
       type: 'bar',
-      marker: { color: colorMap[bucket] || C.muted, opacity: 0.85 },
+      marker: { color: colorMap[bucket] || C.muted },
       hovertemplate: `${labelMap[bucket] || bucket}: ₺%{y:,.0f}<extra></extra>`,
     };
   });
 
-  Plotly.newPlot('chart-ops-procurement', traces, {
+  Plotly.newPlot('chart-ops-procurement', RVIZ.stacked(traces), {
     ...PLOTLY_BASE,
     height: 360,
     barmode: 'stack',
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
-    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '.2s' },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
+    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '~s' },
   }, PLOTLY_CONFIG);
 }
 
@@ -2996,11 +3012,15 @@ function renderOpsProcurementMixChart(payload) {
     'raw_material_yarn', 'raw_material_chemical',
     'raw_material_dye', 'raw_material_greige_fabric',
   ];
+  /* Stack order == trace order. Colors must be CONSECUTIVE CAT slots so the
+     adjacent pairs are the ones the validator cleared. Picking slots by
+     'what feels right' reintroduces the failure: yarn(blue)+chemical(violet)
+     measured dE 1.9 protan / 9.8 normal-vision — indistinguishable. */
   const colorMap = {
-    raw_material_yarn:           C.blue,
-    raw_material_chemical:       C.purple,
-    raw_material_dye:            C.orange,
-    raw_material_greige_fabric:  C.green,
+    raw_material_yarn:           RVIZ.CAT[0],
+    raw_material_chemical:       RVIZ.CAT[1],
+    raw_material_dye:            RVIZ.CAT[2],
+    raw_material_greige_fabric:  RVIZ.CAT[3],
   };
   const labelMap = {
     raw_material_yarn:           'Yarn',
@@ -3031,18 +3051,18 @@ function renderOpsProcurementMixChart(payload) {
       }),
       name: labelMap[bucket] || bucket,
       type: 'bar',
-      marker: { color: colorMap[bucket] || C.muted, opacity: 0.85 },
+      marker: { color: colorMap[bucket] || C.muted },
       hovertemplate: `${labelMap[bucket] || bucket}: %{y:.1f}%<extra></extra>`,
     };
   });
 
-  Plotly.newPlot('chart-ops-procurement-mix', traces, {
+  Plotly.newPlot('chart-ops-procurement-mix', RVIZ.stacked(traces), {
     ...PLOTLY_BASE,
     height: 360,
     barmode: 'stack',
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
       ...PLOTLY_BASE.yaxis,
       ticksuffix: '%',
@@ -3111,8 +3131,8 @@ function renderOpsProcurementConcentrationChart(payload) {
     ...PLOTLY_BASE,
     height: 360,
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
       ...PLOTLY_BASE.yaxis,
       ticksuffix: '%',
@@ -3150,11 +3170,15 @@ function renderOpsProcurementCurrencyChart(payload) {
   const months = [...new Set(data.map(d => d.month))].sort();
   const currencies = payload.currencies || ['TRY', 'USD', 'EUR', 'OTHER'];
 
+  /* Stack order == trace order. Colors must be CONSECUTIVE CAT slots so the
+     adjacent pairs are the ones the validator cleared. Picking slots by
+     'what feels right' reintroduces the failure: yarn(blue)+chemical(violet)
+     measured dE 1.9 protan / 9.8 normal-vision — indistinguishable. */
   const colorMap = {
-    TRY:   C.blue,
-    USD:   C.green,
-    EUR:   C.orange,
-    OTHER: C.muted,
+    TRY:   RVIZ.CAT[0],
+    USD:   RVIZ.CAT[1],
+    EUR:   RVIZ.CAT[2],
+    OTHER: RVIZ.INK.muted,
   };
   const labelMap = {
     TRY:   'TRY (₺)',
@@ -3186,18 +3210,18 @@ function renderOpsProcurementCurrencyChart(payload) {
       }),
       name: labelMap[curr] || curr,
       type: 'bar',
-      marker: { color: colorMap[curr] || C.muted, opacity: 0.85 },
+      marker: { color: colorMap[curr] || C.muted },
       hovertemplate: `${labelMap[curr] || curr}: %{y:.1f}%<extra></extra>`,
     };
   });
 
-  Plotly.newPlot('chart-ops-procurement-currency', traces, {
+  Plotly.newPlot('chart-ops-procurement-currency', RVIZ.stacked(traces), {
     ...PLOTLY_BASE,
     height: 360,
     barmode: 'stack',
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
       ...PLOTLY_BASE.yaxis,
       ticksuffix: '%',
@@ -3221,13 +3245,18 @@ function renderOpsCostChart(payload) {
     'utilities', 'maintenance_factory', 'packaging',
     'factory_overhead', 'outsourced_processing', 'logistics_distribution',
   ];
+  /* Stack order == trace order. Colors must be CONSECUTIVE CAT slots so the
+     adjacent pairs are the ones the validator cleared. Picking slots by
+     'what feels right' reintroduces the failure: yarn(blue)+chemical(violet)
+     measured dE 1.9 protan / 9.8 normal-vision — indistinguishable. */
   const colorMap = {
-    utilities:              C.orange,
-    maintenance_factory:    C.purple,
-    packaging:              C.green,
-    factory_overhead:       C.blue,
-    outsourced_processing:  C.red,
-    logistics_distribution: C.muted,
+    utilities:              RVIZ.CAT[0],
+    maintenance_factory:    RVIZ.CAT[1],
+    packaging:              RVIZ.CAT[2],
+    factory_overhead:       RVIZ.CAT[3],
+    outsourced_processing:  RVIZ.CAT[4],
+    /* 'Other'-ish bucket stays neutral so it never competes with a real series. */
+    logistics_distribution: RVIZ.INK.muted,
   };
   const labelMap = {
     utilities:              'Utilities',
@@ -3260,9 +3289,9 @@ function renderOpsCostChart(payload) {
     ...PLOTLY_BASE,
     height: 360,
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
-    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '.2s' },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
+    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '~s' },
   }, PLOTLY_CONFIG);
 }
 
@@ -3310,9 +3339,9 @@ function renderOpsRevenueChart(payload) {
     ...PLOTLY_BASE,
     height: 360,
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
-    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '.2s' },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
+    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '~s' },
   }, PLOTLY_CONFIG);
 }
 
@@ -4061,8 +4090,8 @@ function renderOpsCustomerConcentrationChart(payload) {
     ...PLOTLY_BASE,
     height: 360,
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
       ...PLOTLY_BASE.yaxis,
       ticksuffix: '%',
@@ -4341,8 +4370,8 @@ function renderOpsCostMixChart(payload) {
     ...PLOTLY_BASE,
     height: 360,
     margin: { l: 60, r: 16, t: 12, b: 60 },
-    legend: { orientation: 'h', y: -0.18, font: { color: C.muted, size: 11 } },
-    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: -45 },
+    legend: { ...PLOTLY_BASE.legend },
+    xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
       ...PLOTLY_BASE.yaxis,
       ticksuffix: '%',

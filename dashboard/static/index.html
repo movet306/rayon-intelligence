@@ -5,7 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Rayon Intelligence Platform</title>
   <link rel="stylesheet" href="style.v6.css?v=1780306722">
+  <!-- theme.v7 owns the token layer; must load AFTER style.v6 to win. -->
+  <link rel="stylesheet" href="theme.v7.css?v=1780306722">
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+  <!-- viz.v7 defines window.RVIZ (validated palette + layouts). `defer`
+       preserves document order, so it is ready before app.v6.js runs. -->
+  <script src="viz.v7.js?v=1780306722" defer></script>
   <script src="app.v6.js?v=1780306722" defer></script>
 </head>
 <body>
@@ -18,32 +23,32 @@
   </div>
 
   <nav class="sidebar-nav">
-    <div class="nav-label">Analytics</div>
-    <div class="nav-item active" data-section="signals">
-      <span class="nav-icon">📡</span> Market Signals
-    </div>
-    <div class="nav-item" data-section="prices">
-      <span class="nav-icon">💹</span> Raw Material Price Intelligence
-    </div>
-    <div class="nav-item" data-section="yarn">
-      <span class="nav-icon">🧵</span> Yarn Intelligence
-    </div>
-    <div class="nav-item" data-section="tender">
-      <span class="nav-icon">📋</span> Tender Intelligence
-    </div>
-    <div class="nav-item" data-section="exports">
-      <span class="nav-icon">🌍</span> Export Intelligence
-    </div>
-    <div class="nav-item" data-section="internal">
-      <span class="nav-icon">🏭</span> Operations Intelligence
-    </div>
+    <div class="nav-label" id="nav-label-analytics">Analytics</div>
+    <button type="button" class="nav-item active" data-section="signals">
+      <span class="nav-icon" aria-hidden="true">📡</span> Market Signals
+    </button>
+    <button type="button" class="nav-item" data-section="prices">
+      <span class="nav-icon" aria-hidden="true">💹</span> Raw Material Price Intelligence
+    </button>
+    <button type="button" class="nav-item" data-section="yarn">
+      <span class="nav-icon" aria-hidden="true">🧵</span> Yarn Intelligence
+    </button>
+    <button type="button" class="nav-item" data-section="tender">
+      <span class="nav-icon" aria-hidden="true">📋</span> Tender Intelligence
+    </button>
+    <button type="button" class="nav-item" data-section="exports">
+      <span class="nav-icon" aria-hidden="true">🌍</span> Export Intelligence
+    </button>
+    <button type="button" class="nav-item" data-section="internal">
+      <span class="nav-icon" aria-hidden="true">🏭</span> Operations Intelligence
+    </button>
   </nav>
 
   <div class="sidebar-footer">
     <div id="last-refresh">Loading…</div>
-    <div class="refresh-btn" id="refresh-btn">
-      <span>↺</span> Refresh data
-    </div>
+    <button type="button" class="refresh-btn" id="refresh-btn">
+      <span aria-hidden="true">↺</span> Refresh data
+    </button>
   </div>
 </aside>
 
@@ -273,7 +278,7 @@
     </div>
 
     <div class="hs-selector">
-      <label>HS Code</label>
+      <label for="hs-select">HS Code</label>
       <select id="hs-select">
         <option value="5407">HS 5407 — Woven synthetic filament</option>
         <option value="5512">HS 5512 — Woven ≥85% synth. staple</option>
@@ -372,11 +377,11 @@
   <section id="section-internal" class="section">
     <div class="section-title">Operations Intelligence</div>
     <div class="sub-nav">
-      <div class="sub-nav-btn active" data-sub="ops-overview">📊 Overview</div>
-      <div class="sub-nav-btn" data-sub="ops-procurement">🛒 Procurement</div>
-      <div class="sub-nav-btn" data-sub="ops-cost">🏭 Cost Structure</div>
-      <div class="sub-nav-btn" data-sub="ops-revenue">💰 Revenue Reality</div>
-      <div class="sub-nav-btn" data-sub="ops-counterparty">👥 Counterparty</div>
+      <button type="button" class="sub-nav-btn active" data-sub="ops-overview"><span aria-hidden="true">📊</span> Overview</button>
+      <button type="button" class="sub-nav-btn" data-sub="ops-procurement"><span aria-hidden="true">🛒</span> Procurement</button>
+      <button type="button" class="sub-nav-btn" data-sub="ops-cost"><span aria-hidden="true">🏭</span> Cost Structure</button>
+      <button type="button" class="sub-nav-btn" data-sub="ops-revenue"><span aria-hidden="true">💰</span> Revenue Reality</button>
+      <button type="button" class="sub-nav-btn" data-sub="ops-counterparty"><span aria-hidden="true">👥</span> Counterparty</button>
     </div>
 
     <!-- Overview: KPI grid + contra alert card -->
@@ -461,10 +466,10 @@
 
 <!-- === COUNTERPARTY EXPLORER (M2.1) === -->
 <div id="sub-ops-counterparty" class="sub-section">
-  <header class="section-header">
+  <div class="section-header">
     <h2>Counterparty Explorer</h2>
     <p class="section-sub">Suppliers &amp; Customers · canonical view by tax id, with name-grouping fallback</p>
-  </header>
+  </div>
 
   <div class="ce-toolbar">
     <div class="ce-mode-toggle">
@@ -478,15 +483,15 @@
   </div>
 
   <div class="ce-layout">
-    <aside class="ce-list-pane">
+    <div class="ce-list-pane">
       <div class="ce-list-header">
         <span id="ce-list-count">—</span>
         <span class="ce-list-hint">sorted by 24-month TL</span>
       </div>
       <ul id="ce-list" class="ce-list"></ul>
-    </aside>
+    </div>
 
-    <main class="ce-detail-pane">
+    <div class="ce-detail-pane">
       <div id="ce-detail-empty" class="ce-empty">
         <p>Select a counterparty from the list to see details.</p>
       </div>
@@ -545,8 +550,7 @@
           <table class="ce-table" id="ce-recent-table"><thead><tr><th>Date</th><th>Account</th><th>Bucket</th><th class="num">TL</th><th>Ccy</th></tr></thead><tbody></tbody></table>
         </section>
       </div>
-    
-  </main>
+    </div>
   </div>
 </div>
 <!-- === END COUNTERPARTY EXPLORER (M2.1) === -->
@@ -568,7 +572,7 @@
     </div>
 
     <div class="tender-filter-bar">
-      <label class="tender-filter-label">Relevance:</label>
+      <label class="tender-filter-label" for="tender-filter-level">Relevance:</label>
       <select id="tender-filter-level" class="tender-filter-select">
         <option value="HIGH,MEDIUM" selected>HIGH + MEDIUM</option>
         <option value="HIGH">HIGH only</option>

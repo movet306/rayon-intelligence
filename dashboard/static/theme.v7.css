@@ -1,0 +1,437 @@
+/* =============================================================================
+ * theme.v7.css — Rayon Intelligence design system
+ * -----------------------------------------------------------------------------
+ * Loaded AFTER style.v6.css. Redefines the token layer and restyles the
+ * components built on it. style.v6.css keeps all the layout/structural rules;
+ * this file owns color, type, spacing, elevation and rhythm.
+ *
+ * Series colors live in viz.v7.js (validated palette) — keep INK here in sync
+ * with INK there.
+ * ========================================================================== */
+
+:root {
+  /* ── Surfaces: three planes, each a real step apart ───────────────────── */
+  --surface-0:     #0d1117;   /* page plane                                 */
+  --surface-1:     #12171f;   /* sidebar / header rail                      */
+  --surface-2:     #161b22;   /* card + chart surface (validator surface)   */
+  --surface-3:     #1c232d;   /* raised: hover, tooltip, inset tile         */
+
+  /* ── Ink ──────────────────────────────────────────────────────────────── */
+  --text-primary:  #e9eef5;
+  --text-secondary:#a9b4c0;
+  --text-muted:    #7d8899;
+
+  /* ── Lines ────────────────────────────────────────────────────────────── */
+  --hairline:      #232a34;   /* gridline / internal divider                */
+  --border:        #2b333f;   /* card border                                */
+  --border-strong: #3a4450;   /* emphasized border / baseline               */
+
+  /* ── Status (reserved — never a series color) ─────────────────────────── */
+  --good:          #0ca30c;
+  --warning:       #fab219;
+  --serious:       #ec835a;
+  --critical:      #d03b3b;
+  --good-ink:      #3fce3f;   /* status as TEXT on dark needs a lighter step */
+  --critical-ink:  #ff7b72;
+
+  /* ── Accent (UI chrome only — not for data) ───────────────────────────── */
+  --accent:        #3987e5;
+  --accent-ink:    #6da7ec;
+  --accent-wash:   rgba(57,135,229,0.12);
+
+  /* Legacy aliases kept so style.v6.css keeps resolving */
+  --bg:            #0d1117;
+  --card:          #161b22;
+  --text:          #e9eef5;
+  --muted:         #7d8899;
+  --blue:          #3987e5;
+  --green:         #199e70;
+  --orange:        #d95926;
+  --red:           #e66767;
+  --purple:        #9085e9;
+
+  /* ── Type scale (1.20 minor third, 12px base) ─────────────────────────── */
+  --fs-micro:      10px;
+  --fs-caption:    11px;
+  --fs-body:       12px;
+  --fs-body-lg:    13px;
+  --fs-title:      15px;
+  --fs-section:    20px;
+  --fs-metric:     26px;
+  --fs-metric-lg:  32px;
+
+  --ff: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+
+  /* ── Spacing (4px base) ───────────────────────────────────────────────── */
+  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
+  --s5: 20px; --s6: 24px; --s7: 32px; --s8: 40px;
+
+  /* ── Radii & elevation ────────────────────────────────────────────────── */
+  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
+  --shadow-1: 0 1px 2px rgba(0,0,0,0.30);
+  --shadow-2: 0 4px 16px rgba(0,0,0,0.36);
+
+  /* ── Layout ───────────────────────────────────────────────────────────── */
+  --sidebar-w: 240px;
+  /* was 64px — the KPI card (label+value+sub+change+padding) needs ~78px and
+     was being clipped against the top of the viewport in every screenshot. */
+  --header-h:  84px;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ── Base ─────────────────────────────────────────────────────────────────── */
+body {
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font-family: var(--ff);
+  font-size: var(--fs-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Numbers that stack vertically must align; prose must not be monospaced. */
+.num, .kpi-value, .stat-value, .metric-value,
+.data-table td.num, .data-table th.num,
+.tender-stat-value, .ce-stat-value {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+:where(a, button, select, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* ── Sidebar ──────────────────────────────────────────────────────────────── */
+#sidebar {
+  background: var(--surface-1);
+  border-right: 1px solid var(--border);
+}
+.sidebar-logo { padding: var(--s5) var(--s5) var(--s4); border-bottom: 1px solid var(--hairline); }
+.nav-label {
+  font-size: var(--fs-micro);
+  letter-spacing: 0.10em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  font-weight: 600;
+  padding: var(--s5) var(--s5) var(--s2);
+}
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: 9px var(--s5);
+  font-size: var(--fs-body-lg);
+  color: var(--text-secondary);
+  cursor: pointer;
+  border: 0;
+  background: none;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.nav-item:hover { background: rgba(255,255,255,0.04); color: var(--text-primary); }
+.nav-item.active { background: var(--accent-wash); color: var(--text-primary); font-weight: 600; }
+/* Active marker is a bar, not color alone. */
+.nav-item.active::before {
+  content: "";
+  position: absolute; left: 0; top: 6px; bottom: 6px;
+  width: 3px; border-radius: 0 3px 3px 0;
+  background: var(--accent-ink);
+}
+.nav-icon { font-size: 14px; opacity: 0.9; line-height: 1; }
+
+.sidebar-footer { padding: var(--s4) var(--s5); border-top: 1px solid var(--hairline); }
+#last-refresh { font-size: var(--fs-caption); color: var(--text-muted); }
+.refresh-btn {
+  margin-top: var(--s2);
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--fs-caption); color: var(--text-secondary);
+  padding: 5px var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease);
+}
+.refresh-btn:hover { background: var(--surface-3); border-color: var(--border-strong); color: var(--text-primary); }
+
+/* ── Header ───────────────────────────────────────────────────────────────── */
+#header {
+  height: var(--header-h);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--s6);
+  gap: var(--s6);
+}
+.header-title {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+.kpi-strip { display: flex; gap: var(--s2); margin-left: auto; align-items: stretch; }
+.kpi-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--s2) var(--s4);
+  min-width: 132px;
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+.kpi-label {
+  font-size: var(--fs-micro);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.kpi-value {
+  font-size: var(--fs-metric);
+  font-weight: 650;
+  color: var(--text-primary);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.kpi-sub    { font-size: var(--fs-micro); color: var(--text-muted); }
+.kpi-change { font-size: var(--fs-caption); font-weight: 600; margin: 0; }
+
+/* Deltas ship an arrow glyph, never color alone. */
+.kpi-change.up,  .delta-up   { color: var(--good-ink); }
+.kpi-change.down,.delta-down { color: var(--critical-ink); }
+
+/* ── Main / sections ──────────────────────────────────────────────────────── */
+#main { padding: var(--s6) var(--s7) var(--s8); }
+.section-title {
+  font-size: var(--fs-section);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  margin-bottom: var(--s5);
+  display: flex; align-items: center; gap: var(--s3);
+}
+.section-subtitle { font-size: var(--fs-body); font-weight: 400; color: var(--text-muted); letter-spacing: 0; }
+
+/* ── Panels & cards ───────────────────────────────────────────────────────── */
+.chart-panel, .table-wrap, .signals-panel, .price-block {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+.chart-panel-title, .table-title, .panel-title, .price-block-title {
+  font-size: var(--fs-body-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.005em;
+}
+.chart-panel-title {
+  padding: var(--s4) var(--s4) var(--s3);
+  border-bottom: 1px solid var(--hairline);
+}
+.table-title { padding: var(--s4); border-bottom: 1px solid var(--hairline); }
+.panel-header {
+  padding: var(--s4);
+  border-bottom: 1px solid var(--hairline);
+  display: flex; align-items: baseline; gap: var(--s3);
+}
+.panel-label-dim { font-size: var(--fs-caption); color: var(--text-muted); }
+
+/* Charts need breathing room inside the panel — Plotly draws to the edge.
+   Height is auto + min-height, NOT fixed: Plotly sizes its own div from
+   layout.height (360-400px here), and a fixed 320px wrap clipped the x-axis
+   and the lower panel of the split drilldown chart. min-height keeps the
+   panel from collapsing while the data is still loading. */
+.chart-wrap      { height: auto; min-height: 320px; padding: var(--s3) var(--s2) var(--s2); }
+.chart-wrap-tall { height: auto; min-height: 380px; padding: var(--s3) var(--s2) var(--s2); }
+#chart-drilldown { min-height: 400px; }
+
+/* ── Stat / KPI tiles ─────────────────────────────────────────────────────── */
+.kpi-row, .metric-row, .proc-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--s3);
+  margin-bottom: var(--s5);
+}
+.stat-card, .metric-card, .proc-kpi-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--s4) var(--s5);
+  box-shadow: var(--shadow-1);
+  transition: border-color 120ms var(--ease);
+}
+.stat-card:hover, .metric-card:hover, .proc-kpi-card:hover { border-color: var(--border-strong); }
+.stat-label, .metric-label, .proc-kpi-label {
+  font-size: var(--fs-micro);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.stat-value, .metric-value, .proc-kpi-value {
+  font-size: var(--fs-metric-lg);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  line-height: 1.12;
+  margin: var(--s2) 0 var(--s1);
+}
+.stat-sub, .metric-sub, .proc-kpi-sub { font-size: var(--fs-caption); color: var(--text-muted); }
+
+/* ── Tables ───────────────────────────────────────────────────────────────── */
+.data-table { font-size: var(--fs-body-lg); }
+.data-table thead tr { border-bottom: 1px solid var(--border); }
+.data-table th {
+  padding: var(--s3) var(--s4);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  background: var(--surface-1);
+  position: sticky; top: 0; z-index: 1;
+}
+.data-table td {
+  padding: 10px var(--s4);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--text-secondary);
+}
+.data-table tbody tr:last-child td { border-bottom: 0; }
+.data-table tbody tr { transition: background 100ms var(--ease); }
+.data-table tbody tr:hover td { background: var(--surface-3); color: var(--text-primary); }
+.data-table td:first-child { color: var(--text-primary); font-weight: 500; }
+
+/* ── Badges, chips, pills ─────────────────────────────────────────────────── */
+.tier-badge, .conf-badge, .phase-pill, .theme-chip, .tex-chip {
+  font-size: var(--fs-micro);
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  border-radius: var(--r-sm);
+  padding: 2px 7px;
+}
+.phase-pill {
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  border: 1px solid rgba(57,135,229,0.28);
+  border-radius: var(--r-pill);
+  padding: 3px 10px;
+  text-transform: uppercase;
+}
+.conf-high   { background: rgba(12,163,12,0.16);  color: var(--good-ink);     border: 1px solid rgba(12,163,12,0.34); }
+.conf-medium { background: rgba(250,178,25,0.16); color: var(--warning);      border: 1px solid rgba(250,178,25,0.34); }
+.conf-low    { background: rgba(236,131,90,0.16); color: var(--serious);      border: 1px solid rgba(236,131,90,0.34); }
+
+/* Toggle groups */
+.chart-toggle, .feed-tabs, .wl-scope-toggle, .ce-mode-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface-0);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+}
+.toggle-btn, .feed-tab, .wl-scope-btn, .ce-mode-btn {
+  font-size: var(--fs-caption);
+  font-weight: 550;
+  color: var(--text-secondary);
+  background: none;
+  border: 0;
+  border-radius: var(--r-pill);
+  padding: 5px var(--s3);
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.toggle-btn:hover, .feed-tab:hover, .wl-scope-btn:hover, .ce-mode-btn:hover { color: var(--text-primary); }
+.toggle-btn.active, .feed-tab.active, .wl-scope-btn.active, .ce-mode-btn.ce-mode-active {
+  background: var(--surface-3);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-1);
+}
+
+/* ── Sub-nav (Operations tabs) ────────────────────────────────────────────── */
+.sub-nav {
+  display: flex; gap: var(--s1);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: var(--s5);
+}
+.sub-nav-btn {
+  position: relative;
+  padding: var(--s3) var(--s4);
+  font-size: var(--fs-body-lg);
+  color: var(--text-secondary);
+  cursor: pointer;
+  border: 0; background: none; font-family: inherit;
+  transition: color 120ms var(--ease);
+}
+.sub-nav-btn:hover { color: var(--text-primary); }
+.sub-nav-btn.active { color: var(--text-primary); font-weight: 600; }
+.sub-nav-btn.active::after {
+  content: "";
+  position: absolute; left: var(--s3); right: var(--s3); bottom: -1px;
+  height: 2px; border-radius: 2px 2px 0 0;
+  background: var(--accent-ink);
+}
+
+/* ── Loading / empty ──────────────────────────────────────────────────────── */
+.loading, .empty-state, .ew-loading {
+  font-size: var(--fs-body-lg);
+  color: var(--text-muted);
+  padding: var(--s6);
+  text-align: center;
+  font-style: normal;
+}
+.loading { position: relative; }
+.loading::after {
+  content: "";
+  display: inline-block;
+  width: 12px; height: 12px;
+  margin-left: var(--s2);
+  vertical-align: -2px;
+  border: 2px solid var(--hairline);
+  border-top-color: var(--accent-ink);
+  border-radius: 50%;
+  animation: rviz-spin 700ms linear infinite;
+}
+@keyframes rviz-spin { to { transform: rotate(360deg); } }
+
+/* ── Scrollbars ───────────────────────────────────────────────────────────── */
+* { scrollbar-color: var(--border-strong) transparent; scrollbar-width: thin; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--r-pill);
+  border: 3px solid var(--surface-0);
+}
+::-webkit-scrollbar-thumb:hover { background: #4a5563; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ── Wide content scrolls inside its own box; the page never scrolls sideways */
+.table-wrap, .tex-table-wrap { overflow-x: auto; }
+
+/* ── Motion respects the user's setting ───────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ── Responsive ───────────────────────────────────────────────────────────── */
+@media (max-width: 1100px) {
+  .two-col { grid-template-columns: 1fr; }
+  .kpi-strip { display: none; }          /* header KPIs don't survive narrow */
+  #main { padding: var(--s5) var(--s4) var(--s7); }
+}
