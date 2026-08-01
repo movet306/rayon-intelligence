@@ -50,15 +50,18 @@
   --red:           #e66767;
   --purple:        #9085e9;
 
-  /* ── Type scale (1.20 minor third, 12px base) ─────────────────────────── */
+  /* ── Type scale ───────────────────────────────────────────────────────────
+     Sizes match style.v6.css 1:1 — this file changed the *system* (tokens,
+     color, rhythm), not the scale. An earlier pass inflated these (metric
+     26/32px, section 20px) and the page read as zoomed-in at 100%. */
   --fs-micro:      10px;
   --fs-caption:    11px;
   --fs-body:       12px;
   --fs-body-lg:    13px;
-  --fs-title:      15px;
-  --fs-section:    20px;
-  --fs-metric:     26px;
-  --fs-metric-lg:  32px;
+  --fs-title:      16px;   /* .header-title      — v6: 16px */
+  --fs-section:    18px;   /* .section-title     — v6: 18px */
+  --fs-metric:     16px;   /* .kpi-value         — v6: 16px (style.v6.css:1572) */
+  --fs-metric-lg:  24px;   /* .stat-value        — v6: 24px */
 
   --ff: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 
@@ -73,9 +76,11 @@
 
   /* ── Layout ───────────────────────────────────────────────────────────── */
   --sidebar-w: 240px;
-  /* was 64px — the KPI card (label+value+sub+change+padding) needs ~78px and
-     was being clipped against the top of the viewport in every screenshot. */
-  --header-h:  84px;
+  /* Exactly v6's 64px. v6 clipped the KPI card here because the card stacked
+     four lines (label / value / sub / change) into ~79px. The card below now
+     puts sub and change side by side on one row, which brings it to ~56px —
+     so the clipping is fixed by shrinking the card, not the header. */
+  --header-h:  64px;
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
 }
@@ -165,7 +170,7 @@ body {
   height: var(--header-h);
   background: var(--surface-1);
   border-bottom: 1px solid var(--border);
-  padding: 0 var(--s6);
+  padding: 0 28px;          /* v6: 0 28px */
   gap: var(--s6);
 }
 .header-title {
@@ -175,20 +180,29 @@ body {
   letter-spacing: -0.01em;
 }
 .kpi-strip { display: flex; gap: var(--s2); margin-left: auto; align-items: stretch; }
+/* Grid, not a column flex: the last two lines (unit note + delta) sit on ONE
+   row instead of stacking. That is what lets the card fit v6's 64px header. */
 .kpi-card {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  padding: var(--s2) var(--s4);
+  padding: 5px var(--s4);
   min-width: 132px;
   text-align: right;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: end;
+  align-content: center;
+  column-gap: 8px;
+  row-gap: 0;
 }
+.kpi-card .kpi-label,
+.kpi-card .kpi-value { grid-column: 1 / -1; }
+.kpi-card .kpi-sub    { grid-column: 1; }
+.kpi-card .kpi-change { grid-column: 2; }
 .kpi-label {
   font-size: var(--fs-micro);
+  line-height: 1.3;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-muted);
@@ -197,24 +211,24 @@ body {
 }
 .kpi-value {
   font-size: var(--fs-metric);
-  font-weight: 650;
+  font-weight: 700;
   color: var(--text-primary);
-  line-height: 1.1;
-  letter-spacing: -0.02em;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
 }
-.kpi-sub    { font-size: var(--fs-micro); color: var(--text-muted); }
-.kpi-change { font-size: var(--fs-caption); font-weight: 600; margin: 0; }
+.kpi-sub    { font-size: var(--fs-micro); line-height: 1.4; color: var(--text-muted); white-space: nowrap; }
+.kpi-change { font-size: var(--fs-micro); line-height: 1.4; font-weight: 700; margin: 0; white-space: nowrap; }
 
 /* Deltas ship an arrow glyph, never color alone. */
 .kpi-change.up,  .delta-up   { color: var(--good-ink); }
 .kpi-change.down,.delta-down { color: var(--critical-ink); }
 
 /* ── Main / sections ──────────────────────────────────────────────────────── */
-#main { padding: var(--s6) var(--s7) var(--s8); }
+#main { padding: 28px; }                 /* v6: 28px */
 .section-title {
   font-size: var(--fs-section);
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
   margin-bottom: var(--s5);
   display: flex; align-items: center; gap: var(--s3);
@@ -236,12 +250,12 @@ body {
   letter-spacing: -0.005em;
 }
 .chart-panel-title {
-  padding: var(--s4) var(--s4) var(--s3);
+  padding: 14px 16px 10px;                 /* v6: 14px 16px 10px */
   border-bottom: 1px solid var(--hairline);
 }
-.table-title { padding: var(--s4); border-bottom: 1px solid var(--hairline); }
+.table-title { padding: 13px 16px; border-bottom: 1px solid var(--hairline); }
 .panel-header {
-  padding: var(--s4);
+  padding: 13px 16px;
   border-bottom: 1px solid var(--hairline);
   display: flex; align-items: baseline; gap: var(--s3);
 }
@@ -259,9 +273,9 @@ body {
 /* ── Stat / KPI tiles ─────────────────────────────────────────────────────── */
 .kpi-row, .metric-row, .proc-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: var(--s3);
-  margin-bottom: var(--s5);
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;                               /* v6: 14px */
+  margin-bottom: var(--s6);
 }
 .stat-card, .metric-card, .proc-kpi-card {
   background: var(--surface-2);
@@ -281,11 +295,11 @@ body {
 }
 .stat-value, .metric-value, .proc-kpi-value {
   font-size: var(--fs-metric-lg);
-  font-weight: 650;
-  letter-spacing: -0.025em;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
-  line-height: 1.12;
-  margin: var(--s2) 0 var(--s1);
+  line-height: 1.2;
+  margin: 4px 0 2px;                       /* v6: 4px 0 2px */
 }
 .stat-sub, .metric-sub, .proc-kpi-sub { font-size: var(--fs-caption); color: var(--text-muted); }
 
@@ -293,7 +307,7 @@ body {
 .data-table { font-size: var(--fs-body-lg); }
 .data-table thead tr { border-bottom: 1px solid var(--border); }
 .data-table th {
-  padding: var(--s3) var(--s4);
+  padding: 9px 14px;                       /* v6: 9px 14px */
   font-size: var(--fs-micro);
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -302,7 +316,7 @@ body {
   position: sticky; top: 0; z-index: 1;
 }
 .data-table td {
-  padding: 10px var(--s4);
+  padding: 9px 14px;                       /* v6: 9px 14px */
   border-bottom: 1px solid var(--hairline);
   color: var(--text-secondary);
 }
@@ -368,7 +382,7 @@ body {
 }
 .sub-nav-btn {
   position: relative;
-  padding: var(--s3) var(--s4);
+  padding: 10px 14px;
   font-size: var(--fs-body-lg);
   color: var(--text-secondary);
   cursor: pointer;
