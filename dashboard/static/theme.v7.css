@@ -53,37 +53,55 @@
   /* ── Type scale ───────────────────────────────────────────────────────────
      Sizes match style.v6.css 1:1 — this file changed the *system* (tokens,
      color, rhythm), not the scale. An earlier pass inflated these (metric
-     26/32px, section 20px) and the page read as zoomed-in at 100%. */
-  --fs-micro:      10px;
-  --fs-caption:    11px;
-  --fs-body:       12px;
-  --fs-body-lg:    13px;
-  --fs-title:      16px;   /* .header-title      — v6: 16px */
-  --fs-section:    18px;   /* .section-title     — v6: 18px */
-  --fs-metric:     16px;   /* .kpi-value         — v6: 16px (style.v6.css:1572) */
-  --fs-metric-lg:  24px;   /* .stat-value        — v6: 24px */
+     26/2rem, section 1.25rem) and the page read as zoomed-in at 100%. */
+  --fs-micro:      0.625rem;
+  --fs-caption:    0.6875rem;
+  --fs-body:       0.75rem;
+  --fs-body-lg:    0.8125rem;
+  --fs-title:      1rem;   /* .header-title      — v6: 1rem */
+  --fs-section:    1.125rem;   /* .section-title     — v6: 1.125rem */
+  --fs-metric:     1rem;   /* .kpi-value         — v6: 1rem (style.v6.css:1572) */
+  --fs-metric-lg:  1.5rem;   /* .stat-value        — v6: 1.5rem */
 
   --ff: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 
-  /* ── Spacing (4px base) ───────────────────────────────────────────────── */
-  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
-  --s5: 20px; --s6: 24px; --s7: 32px; --s8: 40px;
+  /* ── Spacing (0.25rem base) ───────────────────────────────────────────────── */
+  --s1: 0.25rem;  --s2: 0.5rem;  --s3: 0.75rem; --s4: 1rem;
+  --s5: 1.25rem; --s6: 1.5rem; --s7: 2rem; --s8: 2.5rem;
 
   /* ── Radii & elevation ────────────────────────────────────────────────── */
-  --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
+  --r-sm: 0.375rem; --r-md: 0.625rem; --r-lg: 0.875rem; --r-pill: 62.4375rem;
   --shadow-1: 0 1px 2px rgba(0,0,0,0.30);
-  --shadow-2: 0 4px 16px rgba(0,0,0,0.36);
+  --shadow-2: 0 0.25rem 1rem rgba(0,0,0,0.36);
 
   /* ── Layout ───────────────────────────────────────────────────────────── */
-  --sidebar-w: 240px;
-  /* Exactly v6's 64px. v6 clipped the KPI card here because the card stacked
-     four lines (label / value / sub / change) into ~79px. The card below now
-     puts sub and change side by side on one row, which brings it to ~56px —
+  --sidebar-w: 15rem;
+  /* Exactly v6's 4rem. v6 clipped the KPI card here because the card stacked
+     four lines (label / value / sub / change) into ~4.9375rem. The card below now
+     puts sub and change side by side on one row, which brings it to ~3.5rem —
      so the clipping is fixed by shrinking the card, not the header. */
-  --header-h:  64px;
+  --header-h:  4rem;
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
 }
+
+/* ── Global design scale ──────────────────────────────────────────────────────
+ * Every length in style.v6.css and this file is expressed in rem against a
+ * 16px design base (1rem = 16px unscaled). This one declaration scales the
+ * whole UI: type, padding, card heights, header, sidebar, gaps.
+ *
+ * 12.8px = 0.8 x 16px, i.e. the density the browser showed at 80% zoom -
+ * but as a real design scale, so text still snaps to the pixel grid and
+ * layout/media queries keep working. NOT transform:scale or zoom.
+ *
+ * Change this number to retune density; nothing else needs to move.
+ * Plotly draws to canvas and ignores CSS, so its own sizes are scaled by the
+ * matching RVIZ.SCALE constant in viz.v7.js - keep the two in sync.
+ *
+ * @media breakpoints stay in px on purpose: they are matched against the real
+ * viewport, which this scale must not shift.
+ * ========================================================================== */
+html { font-size: 12.8px; }
 
 /* ── Base ─────────────────────────────────────────────────────────────────── */
 body {
@@ -128,7 +146,7 @@ body {
   display: flex;
   align-items: center;
   gap: var(--s3);
-  padding: 9px var(--s5);
+  padding: 0.5625rem var(--s5);
   font-size: var(--fs-body-lg);
   color: var(--text-secondary);
   cursor: pointer;
@@ -144,19 +162,19 @@ body {
 /* Active marker is a bar, not color alone. */
 .nav-item.active::before {
   content: "";
-  position: absolute; left: 0; top: 6px; bottom: 6px;
-  width: 3px; border-radius: 0 3px 3px 0;
+  position: absolute; left: 0; top: 0.375rem; bottom: 0.375rem;
+  width: 0.1875rem; border-radius: 0 0.1875rem 0.1875rem 0;
   background: var(--accent-ink);
 }
-.nav-icon { font-size: 14px; opacity: 0.9; line-height: 1; }
+.nav-icon { font-size: 0.875rem; opacity: 0.9; line-height: 1; }
 
 .sidebar-footer { padding: var(--s4) var(--s5); border-top: 1px solid var(--hairline); }
 #last-refresh { font-size: var(--fs-caption); color: var(--text-muted); }
 .refresh-btn {
   margin-top: var(--s2);
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; gap: 0.375rem;
   font-size: var(--fs-caption); color: var(--text-secondary);
-  padding: 5px var(--s3);
+  padding: 0.3125rem var(--s3);
   border: 1px solid var(--border);
   border-radius: var(--r-pill);
   background: var(--surface-2);
@@ -170,7 +188,7 @@ body {
   height: var(--header-h);
   background: var(--surface-1);
   border-bottom: 1px solid var(--border);
-  padding: 0 28px;          /* v6: 0 28px */
+  padding: 0 1.75rem;          /* v6: 0 1.75rem */
   gap: var(--s6);
 }
 .header-title {
@@ -181,19 +199,19 @@ body {
 }
 .kpi-strip { display: flex; gap: var(--s2); margin-left: auto; align-items: stretch; }
 /* Grid, not a column flex: the last two lines (unit note + delta) sit on ONE
-   row instead of stacking. That is what lets the card fit v6's 64px header. */
+   row instead of stacking. That is what lets the card fit v6's 4rem header. */
 .kpi-card {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  padding: 5px var(--s4);
-  min-width: 132px;
+  padding: 0.3125rem var(--s4);
+  min-width: 8.25rem;
   text-align: right;
   display: grid;
   grid-template-columns: auto auto;
   justify-content: end;
   align-content: center;
-  column-gap: 8px;
+  column-gap: 0.5rem;
   row-gap: 0;
 }
 .kpi-card .kpi-label,
@@ -224,7 +242,7 @@ body {
 .kpi-change.down,.delta-down { color: var(--critical-ink); }
 
 /* ── Main / sections ──────────────────────────────────────────────────────── */
-#main { padding: 28px; }                 /* v6: 28px */
+#main { padding: 1.75rem; }                 /* v6: 1.75rem */
 .section-title {
   font-size: var(--fs-section);
   font-weight: 600;
@@ -250,12 +268,12 @@ body {
   letter-spacing: -0.005em;
 }
 .chart-panel-title {
-  padding: 14px 16px 10px;                 /* v6: 14px 16px 10px */
+  padding: 0.875rem 1rem 0.625rem;                 /* v6: 0.875rem 1rem 0.625rem */
   border-bottom: 1px solid var(--hairline);
 }
-.table-title { padding: 13px 16px; border-bottom: 1px solid var(--hairline); }
+.table-title { padding: 0.8125rem 1rem; border-bottom: 1px solid var(--hairline); }
 .panel-header {
-  padding: 13px 16px;
+  padding: 0.8125rem 1rem;
   border-bottom: 1px solid var(--hairline);
   display: flex; align-items: baseline; gap: var(--s3);
 }
@@ -263,18 +281,18 @@ body {
 
 /* Charts need breathing room inside the panel — Plotly draws to the edge.
    Height is auto + min-height, NOT fixed: Plotly sizes its own div from
-   layout.height (360-400px here), and a fixed 320px wrap clipped the x-axis
+   layout.height (360-25rem here), and a fixed 20rem wrap clipped the x-axis
    and the lower panel of the split drilldown chart. min-height keeps the
    panel from collapsing while the data is still loading. */
-.chart-wrap      { height: auto; min-height: 320px; padding: var(--s3) var(--s2) var(--s2); }
-.chart-wrap-tall { height: auto; min-height: 380px; padding: var(--s3) var(--s2) var(--s2); }
-#chart-drilldown { min-height: 400px; }
+.chart-wrap      { height: auto; min-height: 20rem; padding: var(--s3) var(--s2) var(--s2); }
+.chart-wrap-tall { height: auto; min-height: 23.75rem; padding: var(--s3) var(--s2) var(--s2); }
+#chart-drilldown { min-height: 25rem; }
 
 /* ── Stat / KPI tiles ─────────────────────────────────────────────────────── */
 .kpi-row, .metric-row, .proc-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 14px;                               /* v6: 14px */
+  grid-template-columns: repeat(auto-fit, minmax(11.875rem, 1fr));
+  gap: 0.875rem;                               /* v6: 0.875rem */
   margin-bottom: var(--s6);
 }
 .stat-card, .metric-card, .proc-kpi-card {
@@ -299,7 +317,7 @@ body {
   letter-spacing: -0.01em;
   color: var(--text-primary);
   line-height: 1.2;
-  margin: 4px 0 2px;                       /* v6: 4px 0 2px */
+  margin: 0.25rem 0 2px;                       /* v6: 0.25rem 0 2px */
 }
 .stat-sub, .metric-sub, .proc-kpi-sub { font-size: var(--fs-caption); color: var(--text-muted); }
 
@@ -307,7 +325,7 @@ body {
 .data-table { font-size: var(--fs-body-lg); }
 .data-table thead tr { border-bottom: 1px solid var(--border); }
 .data-table th {
-  padding: 9px 14px;                       /* v6: 9px 14px */
+  padding: 0.5625rem 0.875rem;                       /* v6: 0.5625rem 0.875rem */
   font-size: var(--fs-micro);
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -316,7 +334,7 @@ body {
   position: sticky; top: 0; z-index: 1;
 }
 .data-table td {
-  padding: 9px 14px;                       /* v6: 9px 14px */
+  padding: 0.5625rem 0.875rem;                       /* v6: 0.5625rem 0.875rem */
   border-bottom: 1px solid var(--hairline);
   color: var(--text-secondary);
 }
@@ -331,14 +349,14 @@ body {
   font-weight: 650;
   letter-spacing: 0.05em;
   border-radius: var(--r-sm);
-  padding: 2px 7px;
+  padding: 2px 0.4375rem;
 }
 .phase-pill {
   background: var(--accent-wash);
   color: var(--accent-ink);
   border: 1px solid rgba(57,135,229,0.28);
   border-radius: var(--r-pill);
-  padding: 3px 10px;
+  padding: 0.1875rem 0.625rem;
   text-transform: uppercase;
 }
 .conf-high   { background: rgba(12,163,12,0.16);  color: var(--good-ink);     border: 1px solid rgba(12,163,12,0.34); }
@@ -349,7 +367,7 @@ body {
 .chart-toggle, .feed-tabs, .wl-scope-toggle, .ce-mode-toggle {
   display: inline-flex;
   gap: 2px;
-  padding: 3px;
+  padding: 0.1875rem;
   background: var(--surface-0);
   border: 1px solid var(--border);
   border-radius: var(--r-pill);
@@ -361,7 +379,7 @@ body {
   background: none;
   border: 0;
   border-radius: var(--r-pill);
-  padding: 5px var(--s3);
+  padding: 0.3125rem var(--s3);
   cursor: pointer;
   font-family: inherit;
   white-space: nowrap;
@@ -382,7 +400,7 @@ body {
 }
 .sub-nav-btn {
   position: relative;
-  padding: 10px 14px;
+  padding: 0.625rem 0.875rem;
   font-size: var(--fs-body-lg);
   color: var(--text-secondary);
   cursor: pointer;
@@ -410,7 +428,7 @@ body {
 .loading::after {
   content: "";
   display: inline-block;
-  width: 12px; height: 12px;
+  width: 0.75rem; height: 0.75rem;
   margin-left: var(--s2);
   vertical-align: -2px;
   border: 2px solid var(--hairline);
@@ -422,11 +440,11 @@ body {
 
 /* ── Scrollbars ───────────────────────────────────────────────────────────── */
 * { scrollbar-color: var(--border-strong) transparent; scrollbar-width: thin; }
-::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar { width: 0.625rem; height: 0.625rem; }
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
   border-radius: var(--r-pill);
-  border: 3px solid var(--surface-0);
+  border: 0.1875rem solid var(--surface-0);
 }
 ::-webkit-scrollbar-thumb:hover { background: #4a5563; }
 ::-webkit-scrollbar-track { background: transparent; }

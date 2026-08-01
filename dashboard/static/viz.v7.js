@@ -33,6 +33,14 @@
 (function (global) {
   'use strict';
 
+  /* ── Global design scale ────────────────────────────────────────────────
+   * Plotly renders to canvas/SVG with its own numbers and does not inherit
+   * the CSS root font-size, so the UI scale has to be applied here too.
+   * MUST match `html { font-size }` in theme.v7.css: 12.8px / 16px = 0.8.
+   * Change both together or charts drift out of scale with the page. */
+  var SCALE = 0.8;
+  function s(n) { return Math.round(n * SCALE); }
+
   /* ── Surfaces & ink (mirrors theme.v7.css; keep the two in sync) ────────── */
   var INK = {
     surface:   '#161b22',  // chart surface  == --surface-2
@@ -117,9 +125,9 @@
       linecolor: INK.baseline,
       linewidth: 1,
       ticks: 'outside',
-      ticklen: 4,
+      ticklen: s(4),
       tickcolor: 'rgba(0,0,0,0)',
-      tickfont: { color: INK.muted, size: 11 },
+      tickfont: { color: INK.muted, size: s(11) },
       zeroline: false,
       automargin: true,
     }, over || {});
@@ -132,7 +140,7 @@
       gridwidth: 1,
       showline: false,
       ticks: '',
-      tickfont: { color: INK.muted, size: 11 },
+      tickfont: { color: INK.muted, size: s(11) },
       zeroline: true,
       zerolinecolor: INK.baseline,
       zerolinewidth: 1,
@@ -149,8 +157,8 @@
       paper_bgcolor: INK.surface,
       plot_bgcolor: INK.surface,
       colorway: CAT.slice(),
-      font: { color: INK.secondary, family: FONT_STACK, size: 12 },
-      margin: { l: 56, r: 20, t: 28, b: 40 },
+      font: { color: INK.secondary, family: FONT_STACK, size: s(12) },
+      margin: { l: s(56), r: s(20), t: s(28), b: s(40) },
       /* Legend sits ABOVE the plot, left-aligned with the panel title —
          not floating in the plot's right gutter. */
       legend: {
@@ -160,16 +168,16 @@
         bgcolor: 'rgba(0,0,0,0)',
         borderwidth: 0,
         itemsizing: 'constant',
-        font: { color: INK.secondary, size: 11 },
+        font: { color: INK.secondary, size: s(11) },
       },
       hoverlabel: {
         bgcolor: '#1c232d',
         bordercolor: INK.baseline,
-        font: { color: INK.primary, family: FONT_STACK, size: 12 },
+        font: { color: INK.primary, family: FONT_STACK, size: s(12) },
         align: 'left',
       },
       /* 4px rounded data-ends on bars, anchored to the baseline. */
-      barcornerradius: 4,
+      barcornerradius: s(4),
       bargap: 0.28,
       transition: { duration: 0 },
     };
@@ -213,7 +221,7 @@
   function line(t) {
     t.type = 'scatter';
     t.mode = t.mode || 'lines';
-    t.line = Object.assign({ width: 2, shape: 'linear' }, t.line);
+    t.line = Object.assign({ width: Math.max(1.5, s(2)), shape: 'linear' }, t.line);
     return t;
   }
 
@@ -221,7 +229,7 @@
     t.type = 'scatter';
     t.mode = 'markers';
     t.marker = Object.assign(
-      { size: 8, line: { color: INK.surface, width: 2 } },
+      { size: s(8), line: { color: INK.surface, width: 2 } },
       t.marker
     );
     return t;
@@ -260,6 +268,8 @@
   };
 
   global.RVIZ = {
+    SCALE: SCALE,
+    s: s,
     INK: INK,
     CAT: CAT,
     CAT_ALLPAIRS: CAT_ALLPAIRS,

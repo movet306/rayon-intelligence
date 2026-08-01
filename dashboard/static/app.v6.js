@@ -573,7 +573,7 @@ function initSignalsSection() {
 }
 
 /* Price charts are time series -> crosshair + unified tooltip. */
-const PRICE_CHART_LAYOUT = RVIZ.timeLayout({ margin: { l: 56, r: 20, t: 28, b: 40 } });
+const PRICE_CHART_LAYOUT = RVIZ.timeLayout({ margin: { l: RVIZ.s(56), r: RVIZ.s(20), t: RVIZ.s(28), b: RVIZ.s(40) } });
 
 async function loadPriceDashboard() {
   _loadEarlyWarningBar();
@@ -936,7 +936,7 @@ function _renderPolyesterFamily(data, mode) {
   const yUnit = _currency === 'usd' ? 'USD/t' : 'RMB/t';
   const layout = {
     ...PRICE_CHART_LAYOUT,
-    height: 360,
+    height: RVIZ.s(360),
     xaxis: {
       ...PRICE_CHART_LAYOUT.xaxis,
       rangeslider: { bgcolor: '#0d1117', thickness: 0.08 },
@@ -944,7 +944,7 @@ function _renderPolyesterFamily(data, mode) {
     yaxis: {
       ...PRICE_CHART_LAYOUT.yaxis,
       tickformat: mode === 'normalize' ? '.0f' : (_currency === 'usd' ? '$~s' : ',d'),
-      title: { text: yUnit, font: { color: C.muted, size: 11 } },
+      title: { text: yUnit, font: { color: C.muted, size: RVIZ.s(11) } },
     },
     // Spread, don't replace — a bare object here would drop the shared
     // legend's orientation/anchor and drop it back into the right gutter.
@@ -1135,7 +1135,7 @@ function _renderMultiLine(elId, mats, data, xRangeOverride) {
         return { xaxis: { range: [start, end], autorange: false } };
       })(),
     ...PRICE_CHART_LAYOUT,
-    height: 320,
+    height: RVIZ.s(320),
     yaxis: {
       ...PRICE_CHART_LAYOUT.yaxis,
       tickformat: _currency === 'usd' ? '$~s' : ',d',
@@ -1908,14 +1908,14 @@ function renderExports(data, hs) {
       marker: { color: C.blue },
       text: vals.map(v => `$${v.toFixed(1)}M`),
       textposition: 'outside',
-      textfont: { color: C.muted, size: 10 },
+      textfont: { color: C.muted, size: RVIZ.s(10) },
       hovertemplate: '%{y}: $%{x:.1f}M<extra></extra>',
     }], {
       ...PLOTLY_BASE,
-      height: 320,
-      margin: { l: 100, r: 60, t: 12, b: 28 },
+      height: RVIZ.s(320),
+      margin: { l: RVIZ.s(100), r: RVIZ.s(60), t: RVIZ.s(12), b: RVIZ.s(28) },
       xaxis: { ...PLOTLY_BASE.xaxis, tickprefix: '$', ticksuffix: 'M' },
-      yaxis: { ...PLOTLY_BASE.yaxis, tickfont: { color: C.muted, size: 11 } },
+      yaxis: { ...PLOTLY_BASE.yaxis, tickfont: { color: C.muted, size: RVIZ.s(11) } },
     }, PLOTLY_CONFIG);
   }
 
@@ -1941,10 +1941,10 @@ function renderExports(data, hs) {
     ];
     Plotly.newPlot('chart-trend', traces, {
       ...PLOTLY_BASE,
-      height: 320,
-      margin: { l: 48, r: 12, t: 12, b: 36 },
+      height: RVIZ.s(320),
+      margin: { l: RVIZ.s(48), r: RVIZ.s(12), t: RVIZ.s(12), b: RVIZ.s(36) },
       xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
-      yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', ticksuffix: 'M', title: { text: 'USD million', font: { color: C.muted, size: 10 } } },
+      yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', ticksuffix: 'M', title: { text: 'USD million', font: { color: C.muted, size: RVIZ.s(10) } } },
       legend: { ...PLOTLY_BASE.legend },
     }, PLOTLY_CONFIG);
   }
@@ -2111,8 +2111,8 @@ function renderDrilldown(data) {
     }
   ], {
     ...PLOTLY_BASE,
-    height: 380,
-    margin: { l: 62, r: 20, t: 28, b: 44 },
+    height: RVIZ.s(380),
+    margin: { l: RVIZ.s(62), r: RVIZ.s(20), t: RVIZ.s(28), b: RVIZ.s(44) },
     hovermode: 'x unified',
     // One x-axis, drawn under the lower panel; both panels read the same dates.
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8, anchor: 'y2' },
@@ -2120,13 +2120,13 @@ function renderDrilldown(data) {
       ...PLOTLY_BASE.yaxis,
       domain: [0.56, 1], anchor: 'x',
       tickprefix: '$', ticksuffix: 'M',
-      title: { text: 'Value (USD M)', font: { color: RVIZ.INK.muted, size: 10 } },
+      title: { text: 'Value (USD M)', font: { color: RVIZ.INK.muted, size: RVIZ.s(10) } },
     },
     yaxis2: {
       ...PLOTLY_BASE.yaxis,
       domain: [0, 0.40], anchor: 'x',
       ticksuffix: '%',
-      title: { text: 'Share %', font: { color: RVIZ.INK.muted, size: 10 } },
+      title: { text: 'Share %', font: { color: RVIZ.INK.muted, size: RVIZ.s(10) } },
     },
     legend: { ...PLOTLY_BASE.legend },
   }, PLOTLY_CONFIG);
@@ -2400,12 +2400,12 @@ function renderLescon(data) {
       marker: { color: C.blue },
       text: revs.map(v => `$${(v/1000).toFixed(0)}K`),
       textposition: 'outside',
-      textfont: { color: C.muted, size: 10 },
+      textfont: { color: C.muted, size: RVIZ.s(10) },
       hovertemplate: '%{y}: $%{x:,.0f}<extra></extra>',
     }], {
       ...PLOTLY_BASE,
-      height: 320,
-      margin: { l: 120, r: 60, t: 12, b: 28 },
+      height: RVIZ.s(320),
+      margin: { l: RVIZ.s(120), r: RVIZ.s(60), t: RVIZ.s(12), b: RVIZ.s(28) },
       xaxis: { ...PLOTLY_BASE.xaxis, tickprefix: '$' },
       yaxis: { ...PLOTLY_BASE.yaxis },
     }, PLOTLY_CONFIG);
@@ -2423,8 +2423,8 @@ function renderLescon(data) {
       hovertemplate: '%{x}: $%{y:,.0f}<extra></extra>',
     }], {
       ...PLOTLY_BASE,
-      height: 320,
-      margin: { l: 52, r: 12, t: 12, b: 36 },
+      height: RVIZ.s(320),
+      margin: { l: RVIZ.s(52), r: RVIZ.s(12), t: RVIZ.s(12), b: RVIZ.s(36) },
       xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
       yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', tickformat: '~s' },
     }, PLOTLY_CONFIG);
@@ -2455,15 +2455,15 @@ function renderYarn(data) {
     marker: { color: C.orange },
     text: rows.map(r => `$${(r.avg_cost||0).toFixed(2)}`),
     textposition: 'outside',
-    textfont: { color: C.muted, size: 11 },
+    textfont: { color: C.muted, size: RVIZ.s(11) },
     customdata: rows.map(r => r.records),
     hovertemplate: 'Year %{x}<br><b>$%{y:.4f}/MT</b><br>Records: %{customdata}<extra></extra>',
   }], {
     ...PLOTLY_BASE,
-    height: 320,
-    margin: { l: 52, r: 12, t: 12, b: 36 },
-    xaxis: { ...PLOTLY_BASE.xaxis, title: { text: 'Year', font: { color: C.muted, size: 11 } } },
-    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', title: { text: 'USD/MT', font: { color: C.muted, size: 11 } } },
+    height: RVIZ.s(320),
+    margin: { l: RVIZ.s(52), r: RVIZ.s(12), t: RVIZ.s(12), b: RVIZ.s(36) },
+    xaxis: { ...PLOTLY_BASE.xaxis, title: { text: 'Year', font: { color: C.muted, size: RVIZ.s(11) } } },
+    yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '$', title: { text: 'USD/MT', font: { color: C.muted, size: RVIZ.s(11) } } },
   }, PLOTLY_CONFIG);
 }
 
@@ -2480,14 +2480,14 @@ function renderOrders(data) {
     marker: { color: C.purple },
     text: counts.map(String),
     textposition: 'outside',
-    textfont: { color: C.muted, size: 10 },
+    textfont: { color: C.muted, size: RVIZ.s(10) },
     hovertemplate: '%{y}: %{x} orders<extra></extra>',
   }], {
     ...PLOTLY_BASE,
-    height: 420,
-    margin: { l: 120, r: 50, t: 12, b: 28 },
+    height: RVIZ.s(420),
+    margin: { l: RVIZ.s(120), r: RVIZ.s(50), t: RVIZ.s(12), b: RVIZ.s(28) },
     xaxis: { ...PLOTLY_BASE.xaxis },
-    yaxis: { ...PLOTLY_BASE.yaxis, tickfont: { color: C.muted, size: 11 } },
+    yaxis: { ...PLOTLY_BASE.yaxis, tickfont: { color: C.muted, size: RVIZ.s(11) } },
   }, PLOTLY_CONFIG);
 
   const rows = sups.map(r => `
@@ -2993,9 +2993,9 @@ function renderOpsProcurementChart(payload) {
 
   Plotly.newPlot('chart-ops-procurement', RVIZ.stacked(traces), {
     ...PLOTLY_BASE,
-    height: 360,
+    height: RVIZ.s(360),
     barmode: 'stack',
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '~s' },
@@ -3058,9 +3058,9 @@ function renderOpsProcurementMixChart(payload) {
 
   Plotly.newPlot('chart-ops-procurement-mix', RVIZ.stacked(traces), {
     ...PLOTLY_BASE,
-    height: 360,
+    height: RVIZ.s(360),
     barmode: 'stack',
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
@@ -3129,8 +3129,8 @@ function renderOpsProcurementConcentrationChart(payload) {
 
   Plotly.newPlot('chart-ops-procurement-concentration', traces, {
     ...PLOTLY_BASE,
-    height: 360,
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    height: RVIZ.s(360),
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
@@ -3146,7 +3146,7 @@ function renderOpsProcurementConcentrationChart(payload) {
         y: threshold, yanchor: 'bottom',
         text: `Top 3 watch zone (${threshold}%)`,
         showarrow: false,
-        font: { color: C.red || '#e03131', size: 10 },
+        font: { color: C.red || '#e03131', size: RVIZ.s(10) },
       },
     ],
   }, PLOTLY_CONFIG);
@@ -3217,9 +3217,9 @@ function renderOpsProcurementCurrencyChart(payload) {
 
   Plotly.newPlot('chart-ops-procurement-currency', RVIZ.stacked(traces), {
     ...PLOTLY_BASE,
-    height: 360,
+    height: RVIZ.s(360),
     barmode: 'stack',
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
@@ -3287,8 +3287,8 @@ function renderOpsCostChart(payload) {
 
   Plotly.newPlot('chart-ops-cost', traces, {
     ...PLOTLY_BASE,
-    height: 360,
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    height: RVIZ.s(360),
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '~s' },
@@ -3337,8 +3337,8 @@ function renderOpsRevenueChart(payload) {
 
   Plotly.newPlot('chart-ops-revenue', traces, {
     ...PLOTLY_BASE,
-    height: 360,
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    height: RVIZ.s(360),
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: { ...PLOTLY_BASE.yaxis, tickprefix: '₺', tickformat: '~s' },
@@ -4088,8 +4088,8 @@ function renderOpsCustomerConcentrationChart(payload) {
 
   Plotly.newPlot('chart-ops-customer-concentration', traces, {
     ...PLOTLY_BASE,
-    height: 360,
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    height: RVIZ.s(360),
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
@@ -4105,7 +4105,7 @@ function renderOpsCustomerConcentrationChart(payload) {
         y: threshold, yanchor: 'bottom',
         text: `Top 3 watch zone (${threshold}%)`,
         showarrow: false,
-        font: { color: C.red || '#e03131', size: 10 },
+        font: { color: C.red || '#e03131', size: RVIZ.s(10) },
       },
     ],
   }, PLOTLY_CONFIG);
@@ -4368,8 +4368,8 @@ function renderOpsCostMixChart(payload) {
 
   Plotly.newPlot('chart-ops-cost-mix', traces, {
     ...PLOTLY_BASE,
-    height: 360,
-    margin: { l: 60, r: 16, t: 12, b: 60 },
+    height: RVIZ.s(360),
+    margin: { l: RVIZ.s(60), r: RVIZ.s(16), t: RVIZ.s(12), b: RVIZ.s(60) },
     legend: { ...PLOTLY_BASE.legend },
     xaxis: { ...PLOTLY_BASE.xaxis, tickangle: 0, nticks: 8 },
     yaxis: {
