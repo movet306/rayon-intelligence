@@ -1,139 +1,98 @@
-# Migration 009 — Nebim Internal Data Foundation
+# Nebim V3 • ALIŞ ve SATIŞ yükleme kılavuzu
 
-## Ne yapıyoruz
+Bu işlem, Excel dışa aktarımından PostgreSQL'e tam faturalar yükler. Nebim'e bağlanmaz.
+Ana veritabanı bağlantısını `RAYON_DATABASE_URL` ile sağlayın. İhale veritabanı ayrı çalışır.
+Bağlantı değerlerini, çalışma kitaplarını ve yerel çıktıları Git'e eklemeyin.
 
-5 yıllık Nebim ALIŞ/SATIŞ verisini v3 classification'la PostgreSQL'e yüklüyoruz.
+## Kurulum ve yükseltme
 
-## Dosyalar
-
-İndirdiğin zip içinde 4 dosya var:
-
-1. **`009_nebim_foundation.sql`** → `migrations/` klasörüne
-2. **`classify_nebim_v3.py`** → `scripts/` klasörüne
-3. **`etl_nebim_load.py`** → `scripts/` klasörüne
-4. **`verify_nebim_load.py`** → `scripts/` klasörüne
-
----
-
-## Adım adım
-
-Her adımdan sonra sonucu kopyala, yapıştır — bir sorun varsa beraber düzelteriz.
-
-### Adım 1 — SQL migration'ı uygula
+Python 3.12 ve PostgreSQL 16 ile test edildi. Komutlar depo kökünden çalışır.
 
 ```powershell
-cd C:\Projects\rayon-intelligence
-conda activate rayon-dashboard
+python -m pip install -r requirements.txt
 ```
 
-SQL dosyasını `migrations/` altına koy (VS Code'da kopyala-yapıştır veya explorer'da taşı).
-
-Railway DB'ye bağlanıp uygula:
+**Mevcut Operations kurulumu** için 009–026 serisinin, 016b ve 020b dahil, uygulanmış olduğunu doğrulayın.
+Önce yedekteki bir kopyada deneyin. Eski yükleyiciyi durdurun. 035 mevcut veriyi kontrol eder, tabloları
+kilitler ve yeni sütun ile indeksleri oluşturur. 036 raporları günceller. Aşağıdaki PowerShell komutları
+`psql` ve oturumda tanımlı bağlantı değişkenini kullanır.
 
 ```powershell
-python -c "import os; from dotenv import load_dotenv; load_dotenv(); import psycopg2; conn = psycopg2.connect(os.environ['DATABASE_URL']); cur = conn.cursor(); cur.execute(open('migrations/009_nebim_foundation.sql', encoding='utf-8').read()); conn.commit(); print('Migration 009 applied.'); conn.close()"
+if (-not $env:RAYON_DATABASE_URL) { throw "RAYON_DATABASE_URL eksik" }
+psql -X -v ON_ERROR_STOP=1 -d "$env:RAYON_DATABASE_URL" -f migrations/035_nebim_lineage.sql
+if ($LASTEXITCODE) { throw "035 başarısız" }
+psql -X -v ON_ERROR_STOP=1 -d "$env:RAYON_DATABASE_URL" -f migrations/036_nebim_reporting.sql
+if ($LASTEXITCODE) { throw "036 başarısız" }
+python scripts/verify_nebim_load.py --database-only
 ```
 
-Beklediğim çıktı:
-```
-Migration 009 applied.
-```
+Her dosyanın işlemi bağımsızdır. 035 bir kez uygulanır. 036 başarısız olursa sorun giderildikten
+sonra yalnızca 036 tekrar çalıştırılır. Yeni sunucu ve yükleyici iki geçişi de gerektirir.
+Geri alma için uygulama sürümüyle uyumlu veritabanı yedeğini kullanın.
 
-### Adım 2 — v3 classification'ı çalıştır (pickle'lar üret)
-
-`classify_nebim_v3.py`'yi `scripts/` altına koy. Sonra:
+**Boş bir Operations kurulumu** için yalnızca aşağıdaki betiği kullanın. Betik Operations
+dosyalarını adlarıyla seçer. Aynı numaralı ihale dosyalarını çalıştırmaz. 009 mevcut tablo bulursa durur.
 
 ```powershell
-python scripts/classify_nebim_v3.py
+if (-not $env:RAYON_DATABASE_URL) { throw "RAYON_DATABASE_URL eksik" }
+psql -X -v ON_ERROR_STOP=1 -d "$env:RAYON_DATABASE_URL" -f scripts/setup_nebim.sql
 ```
 
-Beklediğim çıktı:
-```
-Loading: C:\Projects\rayon-intelligence\data\ALIŞ SATIŞ 22042026.xlsx
-  [X.Xs] ALIŞ: 60,768 / SATIŞ: 50,589
-  [X.Xs] ALIŞ classified
-  [X.Xs] SATIŞ classified
-
-Outputs in C:\Projects\rayon-intelligence\outputs\v3
-  alis_raw.pkl        (60,768 rows)
-  satis_raw.pkl       (50,589 rows)
-  alis_clean_v3.pkl   (60,768 rows, 30 cols)
-  satis_clean_v3.pkl  (50,589 rows, 30 cols)
-  classification_summary.txt
-
-Next: python scripts/etl_nebim_load.py
-```
-
-### Adım 3 — ETL loader'ı çalıştır (DB'ye yaz)
-
-`etl_nebim_load.py`'yi `scripts/` altına koy. Sonra:
+## Aylık aktarım
 
 ```powershell
+python scripts/classify_nebim_v3.py "data/alis-satis.xlsx"
+if ($LASTEXITCODE) { throw "Kaynak hazırlığı başarısız" }
 python scripts/etl_nebim_load.py
-```
-
-Bu 3-5 dakika sürebilir, 111,357 satır yüklüyor.
-
-Beklediğim çıktı:
-```
-Loading pickles...
-Connecting to DB...
-  All migration 009 tables present ✓
-
-=== NEW BATCH: <uuid> ===
-=== Classification version: v3 ===
-
-  Loading bronze_nebim_alis_raw (60,768 rows)...
-    [Xs] inserted 60,768 bronze rows
-  Loading bronze_nebim_satis_raw (50,589 rows)...
-    [Xs] inserted 50,589 bronze rows
-  Loading fact_purchase_lines_clean (60,768 rows)...
-    [Xs] inserted 60,768 fact rows
-  Loading fact_sales_lines_clean (50,589 rows)...
-    [Xs] inserted 50,589 fact rows
-
-=== LOAD COMPLETE ===
-Total (all batches): fact_purchase=60,768  fact_sales=50,589
-```
-
-### Adım 4 — Verification
-
-`verify_nebim_load.py`'yi `scripts/` altına koy. Sonra:
-
-```powershell
+if ($LASTEXITCODE) { throw "Yükleme geri alındı" }
 python scripts/verify_nebim_load.py
 ```
 
-Beklediğim çıktı: tüm checks yeşil ✓. Özellikle:
-- 4 table'ın row sayısı pickle ile eşleşiyor
-- Her bucket'ın TL tutarı pickle ile eşleşiyor
-- Yarn resale: 826 rows / 458.7M TL
-- Suspected asset sales: 2 rows
-- Supplier prepayments: tüm satırlar `is_prepayment=TRUE`
-- dim_business_bucket: 28 bucket seeded
-- Current classification version: v3
+1. Çalışma kitabı `ALIŞ` ve `SATIŞ` sayfalarını ve `BRONZE_COL_MAP` içindeki 17 sütunu içermelidir.
+   Kimlikleri Excel'de metin olarak saklayın. Önceden kaybedilmiş baştaki sıfırlar kurtarılamaz.
+   Fatura tarihi ve TL tutarı zorunludur. Raporlama tutarı `net_tutar_y` alanıdır.
+2. İlk betik `outputs/v3` altında aynı aktarım kimliğini taşıyan iki ham pickle üretir.
+   Yalnızca kendi oluşturduğunuz güvenilir pickle dosyalarını kullanın. Temiz kopyalar ön izlemedir.
+3. Yükleyici, aynı yön ve cari kimliğindeki belge numarasını tek fatura sayar. Numara yoksa aynı
+   günün numarasız satırlarını birlikte değerlendirir. Kimlik, vergi numarasına ve bu yoksa kırpılmış
+   unvana dayanır. Kimlik değişirse aynı belgenin tanınacağı garanti edilemez.
+4. Karşılaştırma PostgreSQL veri tiplerine çevrilmiş 17 alanın tümünü ve satırların tekrar sayısını
+   kullanır. Sıralama değişebilir. Tam eşleşen belgeler atlanır. Aynı belge içinde iki eş satır korunur.
+   Yeni faturalar eklenir. Eksik veya değişen bir belge iki sayfanın yüklemesini de durdurur. Kaynaktan
+   kaybolan kayıtlar otomatik silinmez. Bu yöntem canlı güncelleme veya iptal takibi sağlamaz.
+5. Silver sınıflandırması Bronze'dan okunur. Kaynak sıra numarası sıfırdan başlar ve yalnızca sayfa
+   ve yükleme kimliğiyle birlikte anlamlıdır. Tamamlanan yüklemede `dim_counterparty_mv` aynı işlem
+   içinde yenilenir. Eşzamanlı yükleyiciler aynı işlem kilidini kullanır.
+6. Doğrulama ham girdinin veritabanında yer aldığını, geçmiş kayıtların bire bir bağlantısını,
+   sınıflandırmaları, cari özetleri ve net gelir aritmetiğini denetler. Hata durumunda sıfırdan farklı
+   çıkış kodu döner. Doğrulama bağımsızdır ve daha önce tamamlanmış bir yüklemeyi geri almaz.
 
----
+## Çakışmalar ve yeniden sınıflandırma
 
-## Bir şey ters giderse
+035, eksik eşleşme, kaynak değerlerinde fark veya birden fazla yüklemede görülen belge bulursa
+veri silmeden durur. İlgili yüklemeleri kaynak ERP ile karşılaştırın. Eski yüklemeleri topluca silmek
+geçerli fatura satırlarını kaybettirebilir. Örneğin alış tarafında şüpheli kayıtlar aşağıdaki sorguyla bulunur.
 
-### "table already exists" hatası (Adım 1)
-Migration idempotent, tekrar çalıştır — `DROP IF EXISTS` var.
+```sql
+SELECT load_batch_id, count(*) AS lines, sum(net_tutar_y) AS amount_tl
+FROM bronze_nebim_alis_raw
+GROUP BY load_batch_id;
+```
 
-### ".env" dosyası yok hatası
-`.env` dosyası yok demek. Var olduğundan emin ol, içinde `DATABASE_URL=postgres://...` olmalı.
+Kural değişiklikleri için önce mevcut raporların, SQL ve Python sürümlerinin yedeğini alın.
+Aşağıdaki komut, saklanmış Bronze kayıtlarından Silver'ın türetilmiş alanlarını yerinde günceller.
+Eski sınıflandırmaların ayrı bir arşivini oluşturmaz. Ham kayıtlar ve kaynak anahtarları korunur.
 
-### "pickle not found" hatası (Adım 3)
-Adım 2'yi atlamış olabilirsin. Önce classify'ı çalıştır.
+```powershell
+python scripts/etl_nebim_load.py --reclassify
+python scripts/verify_nebim_load.py --database-only
+```
 
-### Classification farklı rakamlar çıkarırsa
-Ben cloud'da aynı script'le 111,357 satırı aynı şekilde classified ettim. Beklentin:
-- ALIŞ anomalous_review: ~198 rows
-- SATIŞ anomalous_review: ~1,005 rows (çoğu yarn resale)
-- 5 new bucket: leasing, customer_claims, capex_investment, capex_disposal, supplier_prepayments
+## Entegrasyon testleri
 
----
+`TEST_DATABASE_URL` yalnızca geçici bir PostgreSQL veritabanına işaret etmelidir.
+Her test ayrı bir şema açar ve sonunda kendi şemasını kaldırır.
 
-## Sonraki adım (bu tamamlanınca)
-
-Internal Intelligence UI — dashboard'a "Operations Intelligence" tab'ı. Ama önce bu DB foundation'ının sağlam oturduğundan emin olalım.
+```powershell
+python -m unittest discover -s tests -p "test_nebim.py" -v
+```

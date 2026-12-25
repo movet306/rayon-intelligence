@@ -4347,12 +4347,11 @@ Companion docs in this repository:
 
 ## The deployment context: read this first
 
-The Operations Intelligence module is a **working production-grade demonstration (proof-of-concept)** of what an ERP-integrated operational analytics layer looks like for a mid-sized Turkish textile manufacturer. The dashboard is fully functional, the analytics are real, and the data engineering is production-quality. But it is important to be precise about the deployment model:
+Operations Intelligence processes Nebim V3 ALIŞ and SATIŞ exports in batches. [Setup, upgrade and verification](README_MIGRATION_009.md) covers both new and existing installations. Apply migrations 035 and 036 before starting the upgraded loader or dashboard.
 
-- **Current state.** The platform runs against **authoritative Nebim V3 ERP exports**, five years of `ALIŞ` (purchase) and `SATIŞ` (sales) data extracted from the company's system of record, ingested into a PostgreSQL data warehouse, classified by a rules engine, and served through 18 internal API endpoints to the dashboard.
-- **Production target.** The intended deployment is **direct REST API integration** with Nebim V3, transforming the current periodic-batch system into **real-time event-driven automation**, live KPIs, hour-resolution anomaly alerts, automated reconciliation, and event-driven classification feedback loops.
-- **Why deferred.** Direct API integration is currently held pending the platform's IT security clearance review (audit logging, role-based access control, network isolation, retention policies, and key management). This is the appropriate constraint for an ERP holding five years of commercially sensitive transactional data.
-- **Drop-in design.** The ingestion layer is deliberately **swappable**. Bronze tables (`bronze_nebim_alis_raw`, `bronze_nebim_satis_raw`) take their schema directly from the Nebim V3 export structure. Replacing the export-loader with a REST API client is a single-module change, everything downstream (Classification Engine v3, cost-relevant bucketing, deduplication, monthly aggregations, the 19 Gold-layer views, all 18 endpoints) remains unchanged.
+- **Current workflow.** Python prepares a pair of raw exports. The loader reconciles complete documents in PostgreSQL, classifies the persisted Bronze rows in Python, validates Silver and refreshes the counterparty summary in one transaction.
+- **Planned integration.** Live API access, stable source line IDs, correction events and webhooks require an approved source contract. The batch loader has no live Nebim connection.
+- **Reading the examples.** The five-year row counts, screenshots, KPI percentages and timings below describe a historical export. They predate the reporting changes in 036. Recompute them against the deployed dataset before using them for decisions.
 
 The section [From batch to real-time, what the API integration unlocks](#from-batch-to-real-time--what-the-api-integration-unlocks) at the bottom of this document lays out exactly what changes when the live API lands, with concrete operational benefits per dashboard surface.
 
@@ -4362,7 +4361,7 @@ The section [From batch to real-time, what the API integration unlocks](#from-ba
 
 Operations Intelligence is the platform's view into Rayon's own operational reality, what the company buys, what it spends operating cost on, what it sells, and to whom. It answers questions like: *Is supplier concentration drifting into a risk zone? Which cost line items are moving abnormally? Is contra revenue (returns + discounts) elevated compared to the 24-month baseline? Who are the top 50 counterparties on each side, and what does the relationship history look like for each?* The module ingests five years of invoice-line data from Nebim V3 ERP, classifies every row into one of 29 business buckets (yarn vs greige fabric vs utilities vs maintenance vs core sales vs returns, and so on), produces a Gold-layer view stack with concentration trends, currency mix, mover analysis, and median-based anomaly detection, and serves it all through five dashboard tabs: Overview (executive 4-slot signals strip), Procurement (raw-material spend), Cost Structure (non-material operating cost), Revenue Reality (sales-side with contra anomaly), and Counterparty Explorer (tax-id-deduplicated unified supplier/customer registry).
 
-Every tab is a live analytical surface, no Excel files, no monthly compilation step. The reporting work that used to take the finance team three to five days each month (supplier concentration, cost-to-revenue ratios, top-customer lists, FX exposure breakdowns) is now produced and refreshed automatically every time someone opens the dashboard. The ingestion layer behind the dashboard is currently monthly batch, but everything downstream, classification, deduplication, aggregation, anomaly detection, all 19 Gold-layer views, all 18 endpoints, is already streaming-ready. When the live Nebim V3 REST API integration lands, the same reporting surfaces operate on transaction-level latency.
+The dashboard reads the latest committed warehouse data. Refreshing the browser retrieves the available results. The source export and load remain separate steps.
 
 ---
 
@@ -4390,123 +4389,54 @@ The architecture is built around one assumption: **direct API integration to Neb
 | Contra Revenue HIGH ANOMALY surfaces at month-end during the analytics pass | Anomaly detected within the hour, Telegram + email digest fires automatically |
 | Top 3 Customer Share +10.2pp jump visible only in retrospect after the month closes | Watch-zone crossing (33% threshold) triggers a critical alert in real time |
 | Cost mover analysis only available for completed months | Live CV (coefficient of variation) monitoring, `factory_overhead` volatility breach detected within the day |
-| Operator classification overrides flow back into the dataset on the next batch load | Event-driven classification, operator override immediately feeds back into the v3 engine, no batch wait |
+| Explicit reclassification from stored Bronze | Event-driven updates after validation |
 | Counterparty Explorer shows a 24-month rolling snapshot, refreshed on batch | Per-tax-id real-time rolling 24m, plus instant alerts when a new entity emerges in either side |
-| Recent Rows table shows the last 20 transactions from the last batch | Live transaction stream, refreshed every minute, with new-entity detection |
+| Recent rows show the latest 20 transactions by invoice date | Live transaction stream |
 | Reconciliation against Nebim V3 source-of-record is a manual periodic check | Automated daily reconciliation job, drift > 0.1% triggers an integrity alert |
 | Supplier surge → manual procurement team awareness → corrective action lag = weeks | Supplier-side anomaly → automated procurement-team notification → response cycle = hours |
 
 Beyond the per-feature gains, API integration unlocks a class of **event-driven automation** that the batch model architecturally cannot deliver:
 
 - **Webhook-driven sync.** Nebim V3 invoice-creation event → platform ingestion endpoint → classification engine → dashboard update, end-to-end in under 30 seconds.
-- **Idempotent upserts.** Nebim V3's internal invoice IDs become the primary keys; replays are safe; no duplication risk during partial-failure scenarios.
+- **Proposed correction handling.** A stable document key and source line identifier would support updates and cancellations. Invoice numbers alone cannot identify a line.
 - **Audit trail parity.** Every classification, every operator override, every signal firing is traceable to the source Nebim row, preserving the audit chain across the platform boundary.
 - **Continuous classification refinement.** The Classification Engine v3 currently has high-confidence classifications on 99.9% of rows with a 0.1% review-flag rate. With real-time feedback, operator overrides on the review-flagged rows tighten the rules in near-real-time rather than across batch generations.
 - **Same-day decision support.** A buyer querying "today's PO landing vs this supplier's 12-month average price" gets a fresh answer instead of waiting for the next monthly export.
 
-This is the production architecture. The current deployment demonstrates that everything downstream of ingestion is already built to support it.
+The event-driven workflow is a design proposal. The implementation below uses batch imports.
 
 ---
 
 ## Architecture
 
+```mermaid
+flowchart TD
+    A["Nebim V3 workbook"] --> B["Python export preparation"]
+    B --> C["Typed staging and complete-document comparison"]
+    C -->|New invoices| D["Bronze purchase and sales rows"]
+    C -->|Changed document| E["Roll back both sheets"]
+    C -->|Identical document| F["Skip replay"]
+    D --> G["Python classification v3"]
+    G --> H["Silver facts and quantity_kg"]
+    H --> I["Gold SQL views"]
+    H --> J["Counterparty materialized view"]
+    H --> K["Line detail"]
+    I --> L["FastAPI and dashboard"]
+    J --> L
+    K --> L
 ```
-                    ┌─────────────────────────────────────┐
-                    │   Nebim V3 ERP (source of record)   │
-                    │   5 years · ALIŞ + SATIŞ invoices   │
-                    └──────────────┬──────────────────────┘
-                                   │
-                ┌──────────────────┼──────────────────┐
-                │  CURRENT (POC)   │   PRODUCTION TARGET
-                ▼                  │                  ▼
-   ┌─────────────────────┐         │      ┌─────────────────────┐
-   │ Authoritative       │         │      │ REST API client     │
-   │ monthly exports     │         │      │ Webhook handler     │
-   │ (XLSX, manual run)  │         │      │ Real-time ingestion │
-   └──────────┬──────────┘         │      └──────────┬──────────┘
-              │                    │                 │
-              └────────────────────┼─────────────────┘
-                                   ▼
-                ┌─────────────────────────────────────┐
-                │  BRONZE LAYER, raw ingest          │
-                │  bronze_nebim_alis_raw   (60,768)   │
-                │  bronze_nebim_satis_raw  (50,589)   │
-                │  Schema mirrors Nebim V3 export     │
-                └──────────────┬──────────────────────┘
-                               │  non-destructive ETL
-                               │  (row count preserved 1:1)
-                               ▼
-                ┌─────────────────────────────────────┐
-                │  SILVER LAYER, cleaned + classified│
-                │  fact_purchase_lines_clean (60,768) │
-                │  fact_sales_lines_clean    (50,589) │
-                │  40 cols each:                      │
-                │    - source provenance     (6)      │
-                │    - Nebim original fields (17)     │
-                │    - account derivation    (3)      │
-                │    - Classification v3     (8)      │
-                │    - cleaning fields       (3)      │
-                │    - flags                 (2)      │
-                └──────────────┬──────────────────────┘
-                               │
-                               ▼
-   ┌────────────────────────────────────────────────────────────────────┐
-   │  CLASSIFICATION ENGINE v3                                          │
-   │  29 buckets × 6 categories:                                        │
-   │    procurement (4) · production (7) · overhead (3)                 │
-   │    revenue (4) · noise (6) · capex (3) · prepayment + review (2)   │
-   │  Rules: account_prefix_3 + account_class_main +                    │
-   │         account_class_sub + counterparty-side context              │
-   │  Output: business_bucket, subtype, is_cost_model_relevant,         │
-   │          is_core_business_relevant, confidence_level, review_flag  │
-   └──────────────┬─────────────────────────────────────────────────────┘
-                  │
-                  ▼
-   ┌────────────────────────────────────────────────────────────────────┐
-   │  GOLD LAYER, 19 aggregated views                                  │
-   │                                                                    │
-   │  Overview:        v_kpi_latest_month · v_overview_signals          │
-   │  Procurement:     v_procurement_kpis · v_top_suppliers_overall     │
-   │                   v_procurement_concentration_trend                │
-   │                   v_monthly_procurement_by_bucket                  │
-   │                   v_monthly_procurement_by_currency                │
-   │  Cost Structure:  v_cost_kpis · v_cost_movers                      │
-   │                   v_top_cost_suppliers_overall                     │
-   │                   v_monthly_cost_structure                         │
-   │  Revenue:         v_revenue_kpis · v_top_customers_overall         │
-   │                   v_customer_concentration_trend                   │
-   │                   v_monthly_revenue_core                           │
-   │                   v_contra_anomaly_detail (median-based)           │
-   │  Counterparty:    dim_counterparty (table + materialized view)     │
-   └──────────────┬─────────────────────────────────────────────────────┘
-                  │
-                  ▼
-   ┌────────────────────────────────────────────────────────────────────┐
-   │  API LAYER, FastAPI · 18 endpoints · /api/internal/* namespace    │
-   │  Connection pooling · @with_shared_conn for multi-query endpoints  │
-   └──────────────┬─────────────────────────────────────────────────────┘
-                  │
-                  ▼
-   ┌────────────────────────────────────────────────────────────────────┐
-   │  DASHBOARD, 5 tabs · Plotly + vanilla JS · data-sub routing       │
-   │                                                                    │
-   │  Tab 1: Overview          (4-slot signals strip · 11 KPI cards)    │
-   │  Tab 2: Procurement       (6 KPIs · 4 charts · top 10 suppliers)   │
-   │  Tab 3: Cost Structure    (6 KPIs · movers · stacked area)         │
-   │  Tab 4: Revenue Reality   (7 KPIs · contra anomaly · top 10)       │
-   │  Tab 5: Counterparty      (50-entity list · drill-down panel)      │
-   └────────────────────────────────────────────────────────────────────┘
-```
+
+The loader checks both sides together and refreshes the materialized view before commit. The source position is local to each sheet and batch. Each fact has a unique Bronze link enforced by a composite foreign key.
 
 **Stack:**
 
 | Layer | Technology |
 | --- | --- |
 | Ingestion (current) | Pandas-based Excel loader, manual monthly run |
-| Ingestion (production) | Nebim V3 REST API client + webhook handler |
+| Ingestion (planned) | Nebim V3 REST API client and webhook handler |
 | Storage | PostgreSQL (Railway managed, US-West) |
 | Schema | Bronze (raw) · Silver (fact_*_clean) · Gold (v_* views) |
-| Classification | Rules-based SQL engine (v3) |
+| Classification | Python rules engine v3, pandas and NumPy |
 | API | FastAPI + uvicorn, port 8000, conda env `rayon-dashboard` |
 | Frontend | Static HTML + vanilla JS (`app.v6.js`) + Plotly + CSS |
 | Connection pooling | psycopg2 ThreadedConnectionPool + `@with_shared_conn` decorator for multi-query endpoints |
@@ -4599,8 +4529,11 @@ rayon-intelligence/
 │   ├── daily_scraper.yml                  # main scrapers, cron 07:23 UTC = 10:23 Istanbul
 │   └── daily_tender_ingestion.yml         # tender pipeline, weekdays only
 │
-├── (etl scripts for the Bronze ingest live separately;
-│  the production target replaces these with the Nebim V3 REST API client)
+├── scripts/
+│   ├── setup_nebim.sql
+│   ├── classify_nebim_v3.py
+│   ├── etl_nebim_load.py
+│   └── verify_nebim_load.py
 │
 └── docs/
     ├── README.md                          # platform overview (main)
@@ -4612,7 +4545,7 @@ rayon-intelligence/
     └── TENDER_INTELLIGENCE.md
 ```
 
-The Operations module spans **17 migrations** (009 → 026), roughly half of the platform's total migration count. The schema evolution mirrors how the analytical surface evolved over the project: Bronze + fact tables first (Migration 009), then the Gold view stack (Migration 010), then the counterparty entity (012–014), then the per-tab KPI/concentration/currency views (015–023), then the scope-narrowing fix (024), and finally the executive Overview signals layer (025–026).
+The [Operations installation script](scripts/setup_nebim.sql) lists the exact files in execution order. Several unrelated migrations share numeric prefixes. Migration 035 adds integrity checks and weight normalization. Migration 036 aligns reporting definitions.
 
 ---
 
@@ -4622,7 +4555,7 @@ The Operations module spans **17 migrations** (009 → 026), roughly half of the
 
 Nebim V3 is the system of record for all transactional operations at Rayon: every purchase invoice, every sales invoice, every counterparty master record, and the chart of accounts that ties them together. The platform sources its data from monthly authoritative exports of the `ALIŞ` (purchase) and `SATIŞ` (sales) modules, covering a five-year horizon. The exports are XLSX files structured around invoice-line granularity, one row per (invoice, account-line) pair.
 
-The export schema maps directly into the Bronze table schema. Key columns (Turkish names preserved to mirror Nebim V3's native field names: this is deliberate; the column names match what the API will return):
+The loader maps the 17 exported fields to typed PostgreSQL columns.
 
 | Nebim V3 field | Type | Description |
 | --- | --- | --- |
@@ -4640,19 +4573,11 @@ The export schema maps directly into the Bronze table schema. Key columns (Turki
 | `hesap_aciklamasi` | text | Account description |
 | `vergi_haric_tutar_d`, `kdv_d`, `net_tutar_d`, `para_birimi_d` | mixed | Foreign currency columns (döviz) |
 
-The Bronze tables (`bronze_nebim_alis_raw`, `bronze_nebim_satis_raw`) hold the exports verbatim, no transformations, no deduplication, no enrichment. They are the canonical source for the platform's data lineage: every row in every Gold-layer view can be traced back to a specific Bronze row via the `bronze_id` foreign key in the Silver layer.
+The two Bronze tables store typed source values and load metadata. Row order and Excel formatting are outside the document comparison. An unchanged invoice is skipped, including on a reordered export. A discrepancy within a known invoice aborts the load. Preserve the original workbook separately if exact file bytes matter.
 
 ### Production target: Nebim V3 REST API integration
 
-The intended deployment replaces the export loader with a Nebim V3 REST API client. The schema does not change, Nebim V3's API returns the same field names as the XLSX export, by design. What changes is:
-
-- **Cadence.** Webhook-driven (Nebim V3 fires an invoice-creation event → platform endpoint receives it → ingestion + classification + dashboard refresh runs in < 30 seconds) instead of monthly batch.
-- **Idempotency.** Invoice IDs from Nebim V3 become the upsert primary key. Replays during retry/recovery scenarios cause no duplication.
-- **Reconciliation.** A scheduled job hits the Nebim V3 API every 24 hours, samples a window of records, compares against the platform's row count and aggregate totals, and alerts on drift > 0.1%.
-- **Auth.** OAuth2 token rotation; tokens issued from an IT-managed service account; rate limits respected.
-- **Change data capture.** Counterparty master changes (legal name updates, tax ID corrections, merges) flow through a separate webhook and update `dim_counterparty` materializations.
-
-Everything downstream, the Classification Engine v3 rules, the 19 Gold views, the 18 internal endpoints, the dashboard, runs identically against either ingestion source. This is what "swappable ingestion layer" means in practice.
+A future adapter would need to map the available ERP fields to the warehouse schema and verify change tracking, stable keys, update ordering, authentication, cancellation handling and reconciliation. No provider contract or latency guarantee is assumed.
 
 ---
 
@@ -4662,21 +4587,21 @@ Everything downstream, the Classification Engine v3 rules, the 19 Gold views, th
 
 | Table | Rows | Purpose |
 | --- | --- | --- |
-| `bronze_nebim_alis_raw` | 60,768 | Verbatim Nebim V3 ALIŞ (purchase) export |
-| `bronze_nebim_satis_raw` | 50,589 | Verbatim Nebim V3 SATIŞ (sales) export |
+| `bronze_nebim_alis_raw` | 60,768 | Typed Nebim V3 ALIŞ (purchase) export |
+| `bronze_nebim_satis_raw` | 50,589 | Typed Nebim V3 SATIŞ (sales) export |
 
-Bronze tables are **read-mostly**. Each ingestion run creates a new `load_batch_id` (UUID), and rows are tagged with their batch and load timestamp. There is no overwriting; Bronze is the immutable audit log of what the platform has seen from Nebim V3.
+A successful import of new records assigns a UUID batch identifier and a UTC-aware load time. Unchanged documents retain their original batch. The loader preserves the source fields and never overwrites existing Bronze rows.
 
 ### Silver tables: cleaned + classified facts
 
 | Table | Rows | Cols | Purpose |
 | --- | --- | --- | --- |
-| `fact_purchase_lines_clean` | 60,768 | 40 | Cleaned + classified ALIŞ lines |
-| `fact_sales_lines_clean` | 50,589 | 40 | Cleaned + classified SATIŞ lines |
+| `fact_purchase_lines_clean` | 60,768 | 41 | Cleaned + classified ALIŞ lines |
+| `fact_sales_lines_clean` | 50,589 | 41 | Cleaned + classified SATIŞ lines |
 
 The row count match between Bronze and Silver is exact and intentional: **the ETL is non-destructive**. Every Bronze row produces exactly one Silver row, enriched with classification fields, derived account-prefix fields, and provenance/lineage metadata. No rows are dropped during classification, rows that the rule engine cannot confidently classify are tagged `business_bucket = 'anomalous_review'` with `review_flag = TRUE` rather than discarded. This preserves the audit chain (a finance auditor can always reconcile platform aggregates back to Nebim totals row-for-row) and gives the classification engine a clear feedback loop (review-flagged rows are the training set for rule refinement).
 
-The 40 columns break into six logical groups:
+Each fact has 41 columns including its primary key, the 39 fields grouped below and the generated quantity_kg column. KG, KGM and KGS retain their quantity. TON is multiplied by 1,000. Other units have a null weight.
 
 **Source provenance (6 cols)**, `source_sheet`, `source_row_id`, `bronze_id`, `load_batch_id`, `classification_version`, `loaded_at`. These columns make every row traceable back to a specific Bronze row in a specific batch, classified by a specific version of the rules engine.
 
@@ -4690,9 +4615,9 @@ The 40 columns break into six logical groups:
 
 **Special flags (2 cols)**, `is_prepayment` (TRUE for advance payments not yet realized as actual procurement, the `159 01 xxxx` account family), `realized_in_procurement` (text status flag for the prepayment-to-realized lifecycle).
 
-### Gold layer: 19 views feeding the 18 endpoints
+### Gold views and the 18 internal endpoints
 
-Every dashboard surface reads from a Gold-layer view. The views encapsulate the heavy aggregation logic, window functions, percentile calculations, CTE chains, anomaly thresholding, so the API endpoints can execute simple `SELECT * FROM v_name` calls. This separation matters: when a metric definition changes (e.g., the contra anomaly severity threshold drops from 2.5× median to 2.0× median), the change is one CREATE VIEW statement, no API code touched, no frontend code touched.
+SQL views supply report aggregates. The counterparty explorer uses a materialized summary and reads the underlying Silver lines for detail. The Python scripts own classification. SQL owns aggregation and the generated weight in kilograms.
 
 The full view inventory and what each surface uses is documented in the per-tab sections below.
 
@@ -4702,7 +4627,7 @@ The full view inventory and what each surface uses is documented in the per-tab 
 
 The classification engine is the analytical heart of Operations Intelligence. Without it, "Top 10 suppliers by spend" is dominated by electricity bills and "monthly revenue" is inflated by yarn-resale-to-customer transactions that are not core sales. The engine consumes raw Nebim invoice lines and outputs a deterministic, rule-traceable classification into 29 buckets organized across 7 categories:
 
-A sample of the engine's audit output: every classified row carries both the rule-based `product_group_expert` assignment and a human-readable `product_group_reason` showing exactly which rule fired. Rows where the engine disagreed with the original Nebim `product_group` field are flagged for review.
+The audit fields are `business_bucket`, `classification_reason`, `review_flag`, `confidence_level` and `classification_version`. Confidence is assigned by the matching rule.
 
 <p align="center">
   <img src="./screenshots/etl-classification-excel.png" width="100%" alt="Cleaned and expert-corrected Nebim order data showing the classification pipeline output — original product_group, rule-based product_group_expert, change flag, and the human-readable reason (numeric yarn pattern, fabric keyword, explicit iplik keyword, yarn technical keyword)" />
@@ -4885,33 +4810,33 @@ Four cards across the top, each one a rule-evaluated operational signal. The str
 - `warning` if `top_3_share_delta_pp >= +2` OR `top_3_share_latest_pct >= 33`
 - `ok` otherwise
 
-The why-text adapts to the dominant driver: "Driven by one customer surge (...)" if the top customer alone exceeds 25% share; "Concentration shifted upward" if the trailing delta is ≥ +2pp; "Above 33% watch threshold" if the latest absolute share is ≥ 33%; "Within normal range" otherwise.
+The detail text explains changes in top-three share. The calculation does not attribute a monthly move to a particular customer without supporting data.
 
-In the current production snapshot, this slot reads `36.5% (+10.2pp)` with severity `critical` and why-text `Concentration shifted upward`, Customer Concentration is the alert-of-the-month.
+In the historical snapshot, this slot reads `36.5% (+10.2pp)` with severity `critical` and why-text `Concentration shifted upward`, Customer Concentration is the alert-of-the-month.
 
 **Slot 2: Procurement Concentration.** Signal source: `v_procurement_kpis`. Severity rules:
 - `critical` if `top_3_supplier_share_pct >= 50`
 - `warning` if `top_3_supplier_share_pct >= 40` OR `>= 33`
 - `ok` otherwise
 
-The why-text checks the top-2 procurement buckets and reads `Greige + yarn remain dominant` when those two buckets are the top 2, the expected pattern for Rayon's business and a stability signal even when concentration is elevated. Otherwise it falls back to `Concentrated supplier base` (≥ 40%) or `Healthy supplier diversification`.
+The watch threshold is 33% and the critical threshold is 50%. Concentration is based on the eligible supplier population.
 
-Current snapshot: `42.85%`, severity `warning`, why-text `Greige + yarn remain dominant`.
+Historical snapshot before 036: `42.85%`, severity `warning`, why-text `Greige + yarn remain dominant`.
 
-**Slot 3: Contra Revenue.** Signal source: `v_revenue_kpis` (specifically the `contra_share_pct` column, which is the latest month's contra share of gross revenue). Severity rules:
+**Slot 3. Contra revenue** uses the trailing 12-month share from `v_revenue_kpis`. The monthly anomaly card has a separate time window.
 - `critical` if `contra_share_pct >= 10`
 - `warning` if `contra_share_pct >= 5`
 - `ok` otherwise
 
-Current snapshot: `6.81%`, severity `warning`, why-text `Above watch threshold (5%)`. This signal is intentionally aggressive in its thresholds, sub-5% contra is the operational baseline; the 5–10% band warrants investigation; > 10% is a quality-control or returns crisis.
+Missing comparison data yields an informational signal. The cost trend uses selected expenses relative to gross operating revenue. It cannot measure accounting profit.
 
-**Slot 4: Margin Trend.** Signal source: `v_cost_kpis` (specifically `cost_revenue_ratio_delta_pp`, the change in cost-to-revenue ratio between the latest trailing-quarter and the prior trailing-quarter). Severity rules:
+**Slot 4. Operating cost trend** Signal source: `v_cost_kpis` (specifically `cost_revenue_ratio_delta_pp`, the change in cost-to-revenue ratio between the latest trailing-quarter and the prior trailing-quarter). Severity rules:
 - `critical` if `cost_revenue_ratio_delta_pp >= +2`
 - `warning` if `>= +1`
 - `ok` (good direction) if `<= -1` ("Pressure easing")
 - `ok` (stable) otherwise
 
-Current snapshot: `-0.9pp`, severity `ok`, why-text `Stable margin`. The metric label format is exact: a positive delta is bad (cost rising as % of revenue), a negative delta is good (cost falling as % of revenue).
+Historical snapshot before 036: `-0.9pp`, severity `ok`, why-text `Stable margin`. The metric label format is exact: a positive delta is bad (cost rising as % of revenue), a negative delta is good (cost falling as % of revenue).
 
 The strip's design principle: every card must always render with a definite severity and a definite reason. There is no `unknown` state, no `data pending` placeholder. If the data is missing the view returns `severity = 'ok'` with a `Stable` why-text by default, the dashboard always shows something honest, never a hole.
 
@@ -4953,7 +4878,7 @@ Three cards on the bottom of the Overview tab:
 
 - **Core Product Sales (Yarn Resale Excluded)**: `core_product_sales` bucket with the `yarn_resale` subtype filtered out. This is the headline revenue line. The `(Yarn Resale Excluded)` qualifier is critical: when Rayon resells yarn it bought from upstream suppliers (the `yarn_resale` subtype), the transaction is technically logged in `core_product_sales` but operationally is not core fabric sales.
 - **FASON Service Revenue**: `outsourced_service_revenue` bucket.
-- **Net Revenue (After Returns/Discounts)**: `core_product_sales` (yarn-resale-excluded) minus `sales_return_contra`. This is the post-contra figure.
+- **Net Revenue** combines core product sales and services, then deducts returns and discounts from both sheets.
 
 ### Component 1.6: Contra Revenue HIGH ANOMALY card
 
@@ -5095,7 +5020,7 @@ The Cost Structure tab covers the six production-category buckets (`utilities`, 
 | Avg Monthly Cost | Mean monthly operating cost over trailing 12m, TL |
 | Cost/Revenue Δ | Change in cost-to-revenue ratio: latest trailing-quarter vs prior trailing-quarter, in percentage points |
 
-Current snapshot: `12.15%`, `14.69%`, `316`, `8.64%`, `₺14.4M`, `-0.9pp (14.8% → 14.0%)`.
+Historical snapshot before 036: `12.15%`, `14.69%`, `316`, `8.64%`, `₺14.4M`, `-0.9pp (14.8% → 14.0%)`.
 
 The `Cost/Revenue Δ` card is the input feeding Slot 4 (Margin Trend) of the Overview signals strip.
 
@@ -5108,7 +5033,7 @@ Three cards showing the most analytically interesting cost-bucket movements over
 
 Underlying view: `v_cost_movers`, 3 rows, one per card.
 
-In the current snapshot the cards read:
+In the historical snapshot the cards read:
 - Biggest Increase: `logistics_distribution +23.0% (₺102K)`
 - Biggest Decrease: `maintenance_factory -72.2% (-₺1.2M)`
 - Highest Volatility: `factory_overhead CV 0.60`
@@ -5154,12 +5079,12 @@ The Revenue Reality tab answers the symmetric questions for the sales side: who 
 | Top 3 Customer Share | Top 3 customers' combined share of trailing 12m core revenue |
 | FX-Invoiced Share | Share of trailing 12m core revenue invoiced in USD or EUR |
 | Active Customers (12M) | Distinct customer count over trailing 12m, core revenue scope |
-| Core Revenue Share | `core_product_sales` (yarn-resale-excluded) share of total revenue |
+| Core Revenue Share | Gross product and service revenue divided by all SATIŞ sheet amounts in the period |
 | Avg Monthly Revenue | Mean monthly core revenue over trailing 12m, TL |
-| Contra Share of Gross | Trailing 12m contra ÷ trailing 12m gross core revenue |
+| Contra Share of Gross | Rolling 12-month ALIŞ and SATIŞ returns and discounts divided by gross product and service revenue. Zero gross yields NULL. |
 | Top 3 Share Δ | Change in Top 3 Customer Share between latest month and prior month, in pp |
 
-Current snapshot: `30.04%`, `98.84%`, `331`, `83.63%`, `₺118.5M`, `6.81%`, `+10.2pp (26.30% → 36.50%)`.
+Historical snapshot before 036: `30.04%`, `98.84%`, `331`, `83.63%`, `₺118.5M`, `6.81%`, `+10.2pp (26.30% → 36.50%)`.
 
 A few notes on the Revenue Reality KPIs specifically:
 
@@ -5183,7 +5108,7 @@ The mirror of Procurement Component 2.4 on the customer side. Three lines over a
 
 Underlying view: `v_customer_concentration_trend`, 24 rows.
 
-In the current snapshot, the top-3 line crosses the 33% watch zone in the most recent months, visually consistent with the +10.2pp Δ shown in the KPI strip.
+In the historical snapshot, the top-3 line crosses the 33% watch zone in the most recent months, visually consistent with the +10.2pp Δ shown in the KPI strip.
 
 ### Component 4.4: Top 10 Customers (last 12 months, core revenue, yarn resale excluded)
 
@@ -5201,47 +5126,15 @@ When `v_contra_anomaly_detail` returns `severity = 'high'`, the Revenue Reality 
 
 ### The Contra Revenue anomaly detection rule
 
-The contra anomaly logic in `v_contra_anomaly_detail` is the most algorithmically interesting view in the Operations module. It is **median-based, not mean-based**, and operates on a 24-month historical baseline. The full logic, distilled from `migrations/011_contra_anomaly_view.sql`:
+The monthly series uses the same gross and contra categories as the 12-month KPI. ALIŞ-only return months are retained. The latest completed month precedes the month of the last sales entry or ALIŞ return, whichever is later.
 
-**Step 1: Define the windows.** From `MAX(fatura_tarihi)` in the sales fact table:
-- `current_month_start`, the first day of the latest month (which is partial, so excluded from analysis)
-- `latest_complete`, first day of the latest complete month (current minus 1)
-- `history_start`, 25 months before the current month (giving a 24-month historical baseline ending at the latest complete month, exclusive)
-
-**Step 2: Compute latest month's contra and gross.** Pre-aggregate the latest complete month's data on both sides:
-- `latest_satis` CTE, SATIŞ-side contra (rows in `sales_return_contra` bucket), split by `subtype` (`contra_revenue_return` vs `contra_revenue_discount`), plus gross revenue (`core_product_sales` + `outsourced_service_revenue`, with `yarn_resale` subtype filtered out).
-- `latest_alis` CTE, ALIŞ-side contra (purchase rows that are contra entries to sales, Turkish accounting convention puts customer-returns-of-our-product on the ALIŞ side when the customer is invoicing us back).
-
-**Step 3: Identify the top contributing counterparty.** Union the contra rows from both sides, group by `cari_hesap_aciklamasi`, rank by total TL, take the top entity. Result columns: `top_counterparty_name`, `top_counterparty_source` (`ALIŞ` or `SATIŞ`), `top_counterparty_tl`, `top_counterparty_pct` (their share of total contra for the month).
-
-**Step 4: Build the 24-month baseline.** This is the part where the v1 version of the migration had a SQL bug; v2 fixes it by pre-aggregating each side's monthly contra independently and then joining, rather than using a correlated subquery. The two CTEs are:
-- `monthly_satis`, month-grouped SATIŞ contra and gross
-- `monthly_alis`, month-grouped ALIŞ contra
-
-Both are then joined on `month` and produce the per-month `contra_pct` = `(satis_contra + alis_contra) / gross * 100`.
-
-**Step 5: Compute the historical baseline statistics.**
-
-```sql
-historical_stats AS (
-    SELECT
-        PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY contra_pct) AS median_pct,
-        AVG(contra_pct)                                          AS mean_pct,
-        MIN(contra_pct)                                          AS min_pct,
-        MAX(contra_pct)                                          AS max_pct,
-        COUNT(*)                                                 AS sample_months
-    FROM monthly_pct
-    WHERE contra_pct IS NOT NULL
-)
-```
-
-**Step 6: Compute the anomaly ratio.**
+The comparison uses the **preceding** 24 calendar months with positive gross revenue. It excludes the observed month. The contributor is identified by source side and canonical party key. A missing or zero historical median leaves the ratio undefined.
 
 ```
 ratio_to_median = current_month_contra_pct / median_24m_pct
 ```
 
-**Step 7: Assign severity.**
+**Anomaly severity**
 - `high` if `ratio_to_median >= 2.5`
 - `elevated` if `ratio_to_median >= 1.5`
 - `normal` otherwise
@@ -5262,9 +5155,9 @@ The endpoint `/api/internal/contra-anomaly` returns the view row plus a `notes` 
 
 **Why YoY is not exposed.** Stated in the endpoint's `notes`: the prior-year same month can itself be an outlier (e.g., a year-end discount pulse or a large one-time return), making YoY comparison statistically misleading. Median-of-24-months is robust against this: even if the prior-year same month was anomalous, it gets averaged into the 24-month median with limited weight.
 
-**Why yarn resale is excluded from gross.** Yarn resale (the `core_product_sales` rows with `subtype = 'yarn_resale'`) inflates the gross-revenue denominator without contributing meaningfully to the contra numerator (yarn resale rarely generates returns). Including it would deflate the contra-share ratio artificially in months when yarn resale was high.
+Yarn resale is tagged with `subtype = yarn_resale` and reported separately from core revenue.
 
-In the current snapshot, the card reads: total contra ₺28.7M, contra share 29.1% (vs 9.2% 24-month median, 3.2× ratio → severity `high`), top contributor accounts for 49% of total contra.
+In the historical snapshot, the card reads: total contra ₺28.7M, contra share 29.1% (vs 9.2% 24-month median, 3.2× ratio → severity `high`), top contributor accounts for 49% of total contra.
 
 ---
 
@@ -5386,25 +5279,14 @@ def counterparty_detail(side: str = "purchase",
 
 The decorator borrows one connection at request-entry, stashes it in thread-local storage, and the `_rows()` helper checks the thread-local first before falling back to the pool. The connection is released at request-exit. This eliminates 10 of the 11 connection round-trips and brings the typical detail-panel response time from ~2.5 seconds to ~700ms, a 3.5× improvement on a tab-switching interaction that the user notices.
 
-### The verified vs unverified filter branch
+### Shared counterparty identity
 
-When the detail endpoint reconstructs the WHERE clause used to filter facts for a selected entity, it branches on `is_verified`:
-
-```python
-if h["is_verified"]:
-    # vergi_numarasi stored as-is (e.g. '3280817826.0'), direct equality
-    # matches the index idx_fact_purch_vn_date / idx_fact_sales_vn_date.
-    cp_filter = "vergi_numarasi = %s"
-    cp_param = h["vergi_numarasi"]
-else:
-    # Unverified: tax id missing/zero, match by raw display name
-    # Index idx_fact_purch_cariname_date / idx_fact_sales_cariname_date.
-    cp_filter = """(vergi_numarasi IS NULL OR vergi_numarasi IN ('', '0', '0.0'))
-                   AND cari_hesap_aciklamasi = %s"""
-    cp_param = h["display_name"]
-```
-
-The two paths use different indexes (`idx_fact_purch_vn_date` for verified, `idx_fact_purch_cariname_date` for unverified). Both queries hit indexed columns; neither falls back to a sequential scan. This is what Migration 013 (`013_dim_counterparty_perf.sql`) sets up.
+The detail endpoint filters the appropriate side with the indexed expression
+`nebim_party_key(vergi_numarasi, cari_hesap_aciklamasi) = %s`. Rankings, counts and
+concentration use the same key. A non-empty, non-zero tax identifier takes priority.
+Missing identifiers fall back to the trimmed name. Unidentified parties remain in
+financial totals but do not enter the named-party rankings or their denominators.
+Verification here means an identifier was present. No external registry is queried.
 
 ---
 
@@ -5477,7 +5359,7 @@ The endpoint adds two values that the view does not need to redundantly emit on 
 
 ## Strategic findings: what the system surfaced
 
-Five observations that the platform produced from running the analytics end-to-end against five years of Rayon's invoice data. These are not predictions; they are facts about the operational reality that the dashboard now makes visible.
+These observations describe a historical run before the 035 and 036 migrations. They have not been recalculated on current company records.
 
 **1. Customer concentration is currently shifting upward fast.** Top-3 customer share moved from 26.30% to 36.50% in a single month, a +10.2pp delta. The shift is large enough to cross the 33% diversification watch zone. The Overview tab flags this as `critical` (Slot 1), the Revenue Reality tab's concentration trend chart shows the crossover visually, and the Top 10 Customers table identifies which entities are responsible. This is the highest-signal operational anomaly in the current data snapshot.
 
@@ -5538,10 +5420,10 @@ This pattern means each tab's data load is idempotent and lazy: tabs the user ne
 | Layer | Tech | Notes |
 | --- | --- | --- |
 | Ingestion (current) | Pandas + openpyxl | Monthly XLSX from Nebim V3, manual run |
-| Ingestion (production) | Nebim V3 REST API + webhooks | Production target, drop-in swap of the current loader |
-| Storage | PostgreSQL on Railway (US-West) | 30 tables, 19 views, 47 migrations |
+| Ingestion (production) | Nebim V3 REST API + webhooks | Proposed source adapter |
+| Storage | PostgreSQL | [Operations schema and upgrade guide](README_MIGRATION_009.md) |
 | Schema | Bronze (raw) · Silver (`fact_*_clean`) · Gold (`v_*` views) | Medallion architecture, non-destructive ETL |
-| Classification | SQL rules engine v3 | 29 buckets, 8-column output (bucket, subtype, confidence, etc.) |
+| Classification | Python rules engine v3 | 29 categories, review flags, reasons and version |
 | Counterparty dedup | `dim_counterparty` view + `dim_counterparty_mv` materialized view | Tax-id-based with name-grouping fallback |
 | API | FastAPI + uvicorn, port 8000 | 33 endpoints total; 18 in `/api/internal/*` namespace are Operations |
 | API performance | psycopg2 ThreadedConnectionPool + `@with_shared_conn` | 3.5× improvement on multi-query endpoints |

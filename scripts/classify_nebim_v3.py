@@ -17,14 +17,13 @@ Outputs (in outputs/v3/):
     satis_raw.pkl
     classification_summary.txt
 """
-import sys
 import os
-import time
+import sys
+import uuid
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
 
 # ============================================================================
 # HELPERS
@@ -623,6 +622,20 @@ def classify_satis_v3(df):
 # MAIN
 # ============================================================================
 
+def classify_frame(raw, side):
+    """Use the same rules for export previews, persisted Bronze and replays."""
+    classify = {"ALIS": classify_alis_v3, "SATIS": classify_satis_v3}[side]
+    raw = raw.reset_index(drop=True)
+    derived = classify(raw)
+    derived["clean_counterparty_type"] = _counterparty_type(raw["Cari Hesap Açıklaması"])
+    flags = derived["business_bucket"].map(BUCKET_RELEVANCE.__getitem__)
+    derived["is_core_business_relevant"] = flags.str[0]
+    derived["is_cost_model_relevant"] = flags.str[1]
+    result = pd.concat([raw, derived], axis=1)
+    result.insert(0, "source_sheet", side)
+    return result
+
+
 def main():
     default_path = r"C:\Projects\rayon-intelligence\data\ALIŞ SATIŞ 22042026.xlsx"
     src = sys.argv[1] if len(sys.argv) > 1 else default_path
@@ -635,31 +648,17 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Loading: {src}")
-    t0 = time.time()
-    alis_raw = pd.read_excel(src, sheet_name="ALIŞ")
-    satis_raw = pd.read_excel(src, sheet_name="SATIŞ")
-    print(f"  [{time.time()-t0:.1f}s] ALIŞ: {len(alis_raw):,} / SATIŞ: {len(satis_raw):,}")
+    # Preserve leading zeros in identifiers stored as text in Excel.
+    ids = dict.fromkeys(["Vergi Numarası", "E-Fatura Seri Numarası", "Hesap Kodu"], str)
+    with pd.ExcelFile(src) as workbook:
+        alis_raw = workbook.parse("ALIŞ", dtype=ids)
+        satis_raw = workbook.parse("SATIŞ", dtype=ids)
+    alis_clean = classify_frame(alis_raw, "ALIS")
+    satis_clean = classify_frame(satis_raw, "SATIS")
 
-    t0 = time.time()
-    alis_derived = classify_alis_v3(alis_raw)
-    alis_derived["clean_counterparty_type"] = _counterparty_type(alis_raw["Cari Hesap Açıklaması"])
-    alis_clean = pd.concat([alis_raw.reset_index(drop=True), alis_derived.reset_index(drop=True)], axis=1)
-    alis_clean.insert(0, "source_sheet", "ALIS")
-    print(f"  [{time.time()-t0:.1f}s] ALIŞ classified")
-
-    t0 = time.time()
-    satis_derived = classify_satis_v3(satis_raw)
-    satis_derived["clean_counterparty_type"] = _counterparty_type(satis_raw["Cari Hesap Açıklaması"])
-    satis_clean = pd.concat([satis_raw.reset_index(drop=True), satis_derived.reset_index(drop=True)], axis=1)
-    satis_clean.insert(0, "source_sheet", "SATIS")
-    print(f"  [{time.time()-t0:.1f}s] SATIŞ classified")
-
-    # Dual relevance
-    for df in (alis_clean, satis_clean):
-        df["is_core_business_relevant"] = df["business_bucket"].map(lambda b: BUCKET_RELEVANCE.get(b, (None, None))[0])
-        df["is_cost_model_relevant"] = df["business_bucket"].map(lambda b: BUCKET_RELEVANCE.get(b, (None, None))[1])
-
-    # Save pickles for ETL consumption
+    # The loader consumes the raw pair. Clean files are local previews only.
+    export_id = str(uuid.uuid4())
+    alis_raw.attrs["export_id"] = satis_raw.attrs["export_id"] = export_id
     alis_raw.to_pickle(out_dir / "alis_raw.pkl")
     satis_raw.to_pickle(out_dir / "satis_raw.pkl")
     alis_clean.to_pickle(out_dir / "alis_clean_v3.pkl")
@@ -674,8 +673,7 @@ def main():
                 rows=("Hesap Kodu", "size"),
                 amount=("Net Tutar (Y)", "sum"),
             ).sort_values("amount", ascending=False)
-            for b, r in g.iterrows():
-                f.write(f"  {b:30s}  {int(r['rows']):6,}  {r['amount']:>15,.0f} TL\n")
+            f.writelines(f"  {b:30s}  {int(r['rows']):6,}  {r['amount']:>15,.0f} TL\n" for b, r in g.iterrows())
             f.write("\n")
 
     print(f"\nOutputs in {out_dir.absolute()}")
@@ -683,7 +681,7 @@ def main():
     print(f"  satis_raw.pkl       ({len(satis_raw):,} rows)")
     print(f"  alis_clean_v3.pkl   ({len(alis_clean):,} rows, {len(alis_clean.columns)} cols)")
     print(f"  satis_clean_v3.pkl  ({len(satis_clean):,} rows, {len(satis_clean.columns)} cols)")
-    print(f"  classification_summary.txt")
+    print("  classification_summary.txt")
     print("\nNext: python scripts/etl_nebim_load.py")
 
 
