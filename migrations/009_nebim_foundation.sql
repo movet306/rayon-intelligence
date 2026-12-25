@@ -15,20 +15,8 @@
 --   - dim_*      = slowly-changing or static reference tables
 --   - *_clean    = suffix for silver (classified) tables
 --
--- Idempotent: DROP IF EXISTS + CREATE. Safe to re-run.
--- ============================================================================
-
+-- Bootstrap only. An existing table must abort the transaction, never reset data.
 BEGIN;
-
--- ----------------------------------------------------------------------------
--- DROP existing if migration re-runs
--- ----------------------------------------------------------------------------
-DROP TABLE IF EXISTS fact_sales_lines_clean    CASCADE;
-DROP TABLE IF EXISTS fact_purchase_lines_clean CASCADE;
-DROP TABLE IF EXISTS bronze_nebim_satis_raw    CASCADE;
-DROP TABLE IF EXISTS bronze_nebim_alis_raw     CASCADE;
-DROP TABLE IF EXISTS dim_business_bucket       CASCADE;
-DROP TABLE IF EXISTS dim_classification_version CASCADE;
 
 -- ============================================================================
 -- DIMENSION TABLES
