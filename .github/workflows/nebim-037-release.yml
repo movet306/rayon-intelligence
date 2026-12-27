@@ -17,12 +17,12 @@ jobs:
       - name: Check out exactly the reviewed main commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 4afd68cf6e46abce7cfc8789ae0a2232fb5b2d5d
+          ref: b778591390d2e55e86ddd4bacacf5530e9ae8b44
           persist-credentials: false
       - name: Prepare the verification environment
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "4afd68cf6e46abce7cfc8789ae0a2232fb5b2d5d"
+          test "$(git rev-parse HEAD)" = "b778591390d2e55e86ddd4bacacf5530e9ae8b44"
           python3.12 -m venv "$RUNNER_TEMP/ops"
           "$RUNNER_TEMP/ops/bin/python" -m pip install --only-binary=:all: --quiet --disable-pip-version-check psycopg2-binary==2.9.11 python-dotenv==0.21.0 pandas==2.2.3 numpy==1.26.4
       - name: Measure on isolated PostgreSQL 18 with read-only source
