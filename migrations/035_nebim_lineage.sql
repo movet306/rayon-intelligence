@@ -10,13 +10,16 @@ $$;
 
 -- A document groups a multiset of lines. Serial-less exports have no stable
 -- identifier, so handle a party's entire unnumbered day as one indivisible group.
+-- Bind the helper at definition time. Index builds and maintenance can run
+-- with a search_path that excludes the Operations schema.
 CREATE OR REPLACE FUNCTION nebim_document_key(serial text, tax text, party text, day date)
-RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE
+BEGIN ATOMIC
     SELECT length(k)::text || ':' || k || ':' ||
            coalesce('id:' || nullif(trim(serial), ''),
                     'day:' || coalesce((day - DATE '2000-01-01')::text, '?'))
-    FROM (SELECT nebim_party_key(tax, party) AS k) s
-$$;
+    FROM (SELECT nebim_party_key(tax, party) AS k) s;
+END;
 
 -- The old loader committed four independent inserts. Check for orphan rows,
 -- divergent copies, and invoices repeated across batches before backfilling.

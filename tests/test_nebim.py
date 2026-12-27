@@ -136,6 +136,17 @@ class Operations(unittest.TestCase):
             if cur.description:
                 return cur.fetchall()
 
+    def test_document_index_with_restricted_search_path(self):
+        etl.load(self.db, sample())
+        schema = self.query("SELECT current_schema()")[0][0]
+        with self.db, self.db.cursor() as cur:
+            cur.execute("SET LOCAL search_path = pg_catalog")
+            cur.execute(
+                f"""SELECT {schema}.nebim_document_key('1', '101', NULL, NULL)"""
+            )
+            self.assertEqual(cur.fetchone(), ("7:tax:101:id:1",))
+            cur.execute(f"REINDEX TABLE {schema}.bronze_nebim_alis_raw")
+
     def test_gold_and_reordered_retry(self):
         frames = sample()
         etl.load(self.db, frames)
