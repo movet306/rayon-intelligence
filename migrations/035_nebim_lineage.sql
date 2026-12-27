@@ -69,13 +69,24 @@ BEGIN
             RAISE EXCEPTION 'Incomplete or mismatched historical % rows. Reconcile before migration.', spec.sheet;
         END IF;
 
-        EXECUTE format('UPDATE %I f SET bronze_id = b.bronze_id FROM %I b
-                        WHERE f.bronze_id IS NULL AND b.load_batch_id = f.load_batch_id
-                          AND b.source_row_id = f.source_row_id', spec.fact_table, spec.raw_table);
+        -- Backfill during the rewrite already needed for the stored weight.
+        -- A separate UPDATE would retain a second full set of fact row versions
+        -- and index entries until commit. The source has a unique (row, batch)
+        -- index and the preflight above has already checked each pairing.
+        EXECUTE format($helper$
+            CREATE OR REPLACE FUNCTION pg_temp.nebim_line_id(uuid, integer)
+            RETURNS bigint LANGUAGE sql STABLE STRICT
+            BEGIN ATOMIC
+                SELECT b.bronze_id FROM %I b
+                WHERE b.load_batch_id = $1 AND b.source_row_id = $2;
+            END
+        $helper$, spec.raw_table);
         EXECUTE format('ALTER TABLE %I ADD UNIQUE (bronze_id, load_batch_id, source_row_id)',
                        spec.raw_table);
         EXECUTE format($ddl$
             ALTER TABLE %I
+                ALTER COLUMN bronze_id TYPE bigint USING
+                    coalesce(bronze_id, pg_temp.nebim_line_id(load_batch_id, source_row_id)),
                 ALTER COLUMN bronze_id SET NOT NULL,
                 ADD UNIQUE (bronze_id),
                 ADD CHECK (source_sheet = %L),
@@ -94,6 +105,7 @@ BEGIN
                                                                 cari_hesap_aciklamasi, fatura_tarihi))',
                        spec.raw_table);
     END LOOP;
+    DROP FUNCTION pg_temp.nebim_line_id(uuid, integer);
 END $$;
 
 REFRESH MATERIALIZED VIEW dim_counterparty_mv;
