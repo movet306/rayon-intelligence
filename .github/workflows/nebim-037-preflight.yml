@@ -1,4 +1,4 @@
-name: Nebim 037 preflight
+name: Nebim 037 verification
 on:
   push:
     branches: ['ops/nebim-037-405efbb']
@@ -26,21 +26,28 @@ jobs:
           SET LOCAL statement_timeout = '20s';
           SET LOCAL lock_timeout = '2s';
           SET LOCAL search_path = public;
-          SELECT json_build_array(
-            ceil(pg_total_relation_size('bronze_nebim_alis_raw')/1000000.0),
-            ceil(pg_total_relation_size('bronze_nebim_satis_raw')/1000000.0),
-            ceil(pg_total_relation_size('fact_purchase_lines_clean')/1000000.0),
-            ceil(pg_total_relation_size('fact_sales_lines_clean')/1000000.0),
-            pg_size_bytes(current_setting('min_wal_size'))/1048576,
-            pg_size_bytes(current_setting('max_wal_size'))/1048576,
-            ceil(pg_wal_lsn_diff(pg_current_wal_lsn(),(pg_control_checkpoint()).redo_lsn)/1048576),
-            (SELECT count(*) FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}$'
-              AND name > pg_walfile_name(pg_current_wal_lsn())),
-            (SELECT count(*) FROM pg_replication_slots),
-            (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state='active'),
-            (SELECT count(*) FROM (SELECT DISTINCT business_bucket FROM fact_purchase_lines_clean
-                UNION SELECT DISTINCT business_bucket FROM fact_sales_lines_clean) a));
+          SELECT CASE
+            WHEN (SELECT count(*) FROM nebim_restore_b778591.snapshot) <> 7 THEN 'Check snapshot'
+            WHEN (SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
+                  AND table_name IN ('bronze_nebim_alis_raw','bronze_nebim_satis_raw')
+                  AND column_name IN ('load_batch_id','loaded_at','source_system','source_record_id','extracted_at','source_updated_at','payload_hash')) <> 14
+                 THEN 'Check schema'
+            WHEN EXISTS (SELECT FROM bronze_nebim_alis_raw WHERE payload_hash IS NULL OR source_system<>'nebim_v3'
+                         UNION ALL SELECT FROM bronze_nebim_satis_raw WHERE payload_hash IS NULL OR source_system<>'nebim_v3')
+                 THEN 'Check metadata'
+            WHEN (SELECT count(*) FROM dim_business_bucket)<>29 OR
+                 (SELECT count(*) FROM (SELECT business_bucket FROM fact_purchase_lines_clean
+                  UNION SELECT business_bucket FROM fact_sales_lines_clean) b)<>29
+                 THEN 'Check classification'
+            WHEN (SELECT count(*) FROM bronze_nebim_alis_raw) = 60768 AND
+                 (SELECT count(*) FROM bronze_nebim_satis_raw) = 50589
+                 THEN 'Verified audit and 29 classes, counts match documented baseline'
+            ELSE 'Verified audit and 29 classes, live counts differ from historical baseline' END;
           ROLLBACK;
           SQL
-          ) || { echo "Operations sizing unavailable"; exit 1; }
-          if [[ "$result" =~ ^\[[0-9,[:space:]]+\]$ ]]; then echo "STATUS MB and checks $result"; else exit 1; fi
+          ) || { echo "Operations post-check stopped"; exit 1; }
+          case "$result" in
+            'Verified audit and 29 classes, counts match documented baseline'|'Verified audit and 29 classes, live counts differ from historical baseline') echo "STATUS $result" ;;
+            'Check schema'|'Check metadata'|'Check classification'|'Check snapshot') echo "STATUS $result"; exit 1 ;;
+            *) echo "Unexpected preflight result"; exit 1 ;;
+          esac
