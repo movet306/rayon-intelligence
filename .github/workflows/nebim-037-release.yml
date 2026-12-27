@@ -1,0 +1,212 @@
+name: Nebim 037 measure
+on:
+  push:
+    branches: ['ops/nebim-037-405efbb']
+    paths: ['.github/workflows/nebim-037-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: nebim-037-405efbb
+  cancel-in-progress: false
+jobs:
+  operations:
+    if: github.repository == 'movet306/rayon-intelligence' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out exactly the reviewed main commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4afd68cf6e46abce7cfc8789ae0a2232fb5b2d5d
+          persist-credentials: false
+      - name: Prepare the verification environment
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "4afd68cf6e46abce7cfc8789ae0a2232fb5b2d5d"
+          python3.12 -m venv "$RUNNER_TEMP/ops"
+          "$RUNNER_TEMP/ops/bin/python" -m pip install --only-binary=:all: --quiet --disable-pip-version-check psycopg2-binary==2.9.11 python-dotenv==0.21.0 pandas==2.2.3 numpy==1.26.4
+      - name: Measure on isolated PostgreSQL 18 with read-only source
+        shell: bash
+        env:
+          RAYON_DATABASE_URL: ${{ secrets.RAYON_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          export SCRATCH_PASSWORD="$(openssl rand -hex 24)"
+          docker run --rm -d --name ops-rehearsal --log-driver none --tmpfs /var/lib/postgresql:rw,size=1800m -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD="$SCRATCH_PASSWORD" postgres:18 >/dev/null
+          trap 'docker stop ops-rehearsal >/dev/null' EXIT
+          for n in {1..45}; do
+            if docker exec ops-rehearsal pg_isready -h 127.0.0.1 -q -U postgres; then break; fi
+            sleep 1
+          done
+          test -n "$RAYON_DATABASE_URL" || { echo "Operations connection is not configured"; exit 1; }
+          "$RUNNER_TEMP/ops/bin/python" -u - 2>/dev/null <<'PY'
+          import gzip, io, hashlib, json
+          from contextlib import closing
+          import os
+          import re
+          import sys
+          from pathlib import Path
+          import psycopg2
+          from scripts import etl_nebim_load as etl, verify_nebim_load as checks
+
+          BACKUP = 'nebim_restore_4afd68c'
+          ORIGIN = 'public'
+          TASK = 'measure'
+          tables = [name for pair in etl.TABLES.values() for name in pair]
+          dims = ['dim_business_bucket', 'dim_classification_version']
+          files = ['035_nebim_lineage', '036_nebim_reporting', '037_nebim_bronze_audit']
+          phase = 'connect'
+
+          def mark(step):
+              global phase
+              phase = step
+              print('STATUS ' + step, flush=True)
+
+          def need(flag):
+              if not flag:
+                  raise RuntimeError('check failed')
+
+          def query(sql, params=None):
+              cur.execute(sql, params)
+              return cur.fetchone()[0]
+
+          def sql_file(name):
+              return Path("migrations", name + ".sql").read_text(encoding="utf-8")
+
+          views = re.findall(r"(?mi)^CREATE OR REPLACE VIEW (\w+) AS", sql_file(files[1]))
+          need(len(views) >= 20)
+
+
+          def baseline(c):
+              c.execute("SET LOCAL search_path = public; SET LOCAL statement_timeout='90s'; SET LOCAL lock_timeout='2s'")
+              c.execute("""SELECT current_setting('server_version_num')::int / 10000 = 18
+                  AND to_regclass('public.nebim_horizons') IS NULL
+                  AND to_regprocedure('public.nebim_party_key(text,text)') IS NULL
+                  AND to_regclass('public.v_overview_signals') IS NOT NULL
+                  AND NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+                  AND table_name=ANY(%s) AND column_name IN ('quantity_kg','payload_hash','source_system'))""",(tables,))
+              need(c.fetchone()[0])
+              c.execute('SELECT bucket_name FROM dim_business_bucket')
+              need(set(r[0] for r in c)==set(checks.BUCKET_RELEVANCE))
+
+          def key(t):
+              return ('bronze_id' if t.startswith('bronze') else 'fact_id' if t.startswith('fact') else
+                      'bucket_id' if t=='dim_business_bucket' else 'version_id')
+
+          def archive(c):
+              # Only the six Operations relations and replaced view definitions. Never print source data.
+              c.execute("SET LOCAL DateStyle='ISO, YMD'; SET LOCAL TimeZone='UTC'; SET LOCAL client_encoding='UTF8'")
+              for name in tables+dims+['view_definitions']:
+                  if name=='view_definitions':
+                      stmt=c.mogrify("""SELECT relname, pg_get_viewdef(oid, false) FROM pg_class
+                         WHERE relnamespace='public'::regnamespace AND relkind IN ('v','m') AND relname=ANY(%s)
+                         ORDER BY relname""",(views+['dim_counterparty_mv','dim_counterparty'],)).decode()
+                  else:
+                      stmt=f"SELECT * FROM public.{name} ORDER BY {key(name)}"
+                  stream=io.BytesIO()
+                  c.copy_expert(f"COPY ({stmt}) TO STDOUT WITH (FORMAT text)",stream)
+                  data=stream.getvalue()
+                  yield name,hashlib.sha256(data).hexdigest(),gzip.compress(data,compresslevel=4,mtime=0)
+
+          def unpack(c,rows):
+              for name,digest,blob in rows:
+                  data=gzip.decompress(bytes(blob))
+                  need(hashlib.sha256(data).hexdigest()==digest)
+                  if name in tables+dims:
+                      c.copy_expert(f"COPY public.{name} FROM STDIN WITH (FORMAT text)",io.BytesIO(data))
+
+          def execute_file(c,name):
+              sql=sql_file(name)
+              if name in files:
+                  need(sql.count('BEGIN;')==1 and sql.count('COMMIT;')==1 and sql.strip().endswith('COMMIT;'))
+                  sql=sql.split('BEGIN;',1)[1].rsplit('COMMIT;',1)[0]
+              c.execute(sql)
+
+          def snapshot_from_primary():
+              mark('read-only snapshot')
+              with closing(psycopg2.connect(os.environ['RAYON_DATABASE_URL'],sslmode='require',connect_timeout=12,
+                                            application_name='nebim_preflight')) as source:
+                  need(source.info.ssl_in_use)
+                  source.set_session(isolation_level="REPEATABLE READ",readonly=True)
+                  with source,source.cursor() as c:
+                      baseline(c)
+                      return list(archive(c))
+
+          def size(c):
+              c.execute("SELECT pg_database_size(current_database()),pg_current_wal_insert_lsn()::text")
+              return c.fetchone()
+
+          def delta(c,start,step):
+              new=size(c)
+              c.execute("SELECT ceil(pg_wal_lsn_diff(%s,%s)/1000000)",(new[1],start[1]))
+              wal=int(c.fetchone()[0])
+              extra=(new[0]-start[0]+999999)//1000000
+              mark(f'{step} additional MB {extra} WAL MB {wal}')
+              return extra,wal
+
+          def measure(copies):
+              mark("validate private recovery copy on disposable PostgreSQL 18")
+              need(len(copies)==7)
+              packed=sum(len(x[2]) for x in copies)
+              mark(f"compressed MB {(packed+999999)//1000000}")
+              with closing(psycopg2.connect(host="127.0.0.1",port=55433,user='postgres',dbname='postgres',
+                               password=os.environ['SCRATCH_PASSWORD'])) as test:
+                  test.autocommit=True
+                  with test.cursor() as c:
+                      c.execute("SELECT current_setting('server_version_num')::int/10000=18 AND to_regclass('public.fact_purchase_lines_clean') IS NULL")
+                      need(c.fetchone()[0])
+                      for line in Path("scripts/setup_nebim.sql").read_text().splitlines():
+                          if not line.startswith(chr(92)+'ir '):
+                              continue
+                          name=Path(line.split()[1]).stem
+                          if name==files[0]:
+                              break
+                          execute_file(c,name)
+                      c.execute("TRUNCATE public.dim_business_bucket,public.dim_classification_version")
+                      unpack(c,copies)
+                      c.execute("REFRESH MATERIALIZED VIEW dim_counterparty_mv")
+                      c.execute("ANALYZE")
+                      c.execute("CHECKPOINT")
+                  test.autocommit=False
+                  with test,test.cursor() as c:
+                      need({n:h for n,h,b in archive(c) if n in tables+dims}=={n:h for n,h,b in copies if n in tables+dims})
+                  budgets=[]
+                  for group in (files[:2],files[2:]):
+                      with test,test.cursor() as c:
+                          start=size(c)
+                          for name in group:
+                              mark('sandbox '+name)
+                              execute_file(c,name)
+                          budgets.append(delta(c,start,'sandbox '+group[0]))
+                      with test,test.cursor() as c:
+                          delta(c,start,'after commit '+group[0])
+                  mark('verify sandbox')
+                  checks.verify(test)
+                  mark('sandbox verified')
+                  return budgets
+
+          try:
+              copies=snapshot_from_primary()
+              budgets=measure(copies)
+          except Exception as e:
+              detail = ""
+              if isinstance(e, ValueError):
+                  for field in etl.FACT_DERIVED_COLS:
+                      if str(e).endswith('in ' + field):
+                          detail = ' field ' + field
+              if isinstance(e,psycopg2.Error) and e.pgcode:
+                  detail = " SQLSTATE " + e.pgcode
+                  if e.pgcode=="42883":
+                      for name in ['nebim_party_key','nebim_document_key','pg_catalog','nebim_payload_hash','sha256','to_regclass','operator does not exist']:
+                          if name in str(e):
+                              detail += " missing " + name
+                      context = e.diag.context or ''
+                      for token in ["REFRESH MATERIALIZED","CREATE INDEX","nebim_document_key","nebim_party_key","SQL function","ALTER TABLE"]:
+                          if token in context:
+                              detail += " in " + token
+                  if e.pgcode=="P0001":
+                      if "Overlapping historical" in str(e): detail += " overlapping batches"
+                      if "Incomplete or mismatched" in str(e): detail += " source mismatch"
+              print("STATUS stopped at " + phase + " " + type(e).__name__ + detail,flush=True)
+              sys.exit(1)
+          PY
