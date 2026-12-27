@@ -183,6 +183,14 @@ jobs:
                           detail = ' field ' + field
               if isinstance(e,psycopg2.Error) and e.pgcode:
                   detail = " SQLSTATE " + e.pgcode
+                  if e.pgcode=="42883":
+                      for name in ['nebim_party_key','nebim_document_key','pg_catalog','nebim_payload_hash','sha256','to_regclass','operator does not exist']:
+                          if name in str(e):
+                              detail += " missing " + name
+                      context = e.diag.context or ''
+                      for token in ["REFRESH MATERIALIZED","CREATE INDEX","nebim_document_key","nebim_party_key","SQL function","ALTER TABLE"]:
+                          if token in context:
+                              detail += " in " + token
                   if e.pgcode=="P0001":
                       if "Overlapping historical" in str(e): detail += " overlapping batches"
                       if "Incomplete or mismatched" in str(e): detail += " source mismatch"
