@@ -1,0 +1,46 @@
+name: Nebim 037 preflight
+on:
+  push:
+    branches: ['ops/nebim-037-405efbb']
+    paths: ['.github/workflows/nebim-037-preflight.yml']
+permissions: {}
+jobs:
+  preflight:
+    if: github.repository == 'movet306/rayon-intelligence' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check Operations schema in a read-only transaction
+        shell: bash
+        env:
+          RAYON_DATABASE_URL: ${{ secrets.RAYON_DATABASE_URL }}
+          PGCONNECT_TIMEOUT: 12
+          PGSSLMODE: require
+        run: |
+          set -euo pipefail
+          command -v psql >/dev/null || { echo "PostgreSQL client unavailable"; exit 1; }
+          test -n "$RAYON_DATABASE_URL" || { echo "Operations connection is not configured"; exit 1; }
+          # Only fixed status labels can be emitted in public CI logs.
+          result=$(psql -X -qAt -v ON_ERROR_STOP=1 -d "$RAYON_DATABASE_URL" 2>/dev/null <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout = '20s';
+          SET LOCAL lock_timeout = '2s';
+          SET LOCAL search_path = public;
+          SELECT json_build_array(
+            ceil(pg_total_relation_size('bronze_nebim_alis_raw')/1000000.0),
+            ceil(pg_total_relation_size('bronze_nebim_satis_raw')/1000000.0),
+            ceil(pg_total_relation_size('fact_purchase_lines_clean')/1000000.0),
+            ceil(pg_total_relation_size('fact_sales_lines_clean')/1000000.0),
+            pg_size_bytes(current_setting('min_wal_size'))/1048576,
+            pg_size_bytes(current_setting('max_wal_size'))/1048576,
+            ceil(pg_wal_lsn_diff(pg_current_wal_lsn(),(pg_control_checkpoint()).redo_lsn)/1048576),
+            (SELECT count(*) FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}$'
+              AND name > pg_walfile_name(pg_current_wal_lsn())),
+            (SELECT count(*) FROM pg_replication_slots),
+            (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state='active'),
+            (SELECT count(*) FROM (SELECT DISTINCT business_bucket FROM fact_purchase_lines_clean
+                UNION SELECT DISTINCT business_bucket FROM fact_sales_lines_clean) a));
+          ROLLBACK;
+          SQL
+          ) || { echo "Operations sizing unavailable"; exit 1; }
+          if [[ "$result" =~ ^\[[0-9,[:space:]]+\]$ ]]; then echo "STATUS MB and checks $result"; else exit 1; fi
