@@ -1,4 +1,4 @@
-name: Nebim 037 measure
+name: Nebim 037 release
 on:
   push:
     branches: ['ops/nebim-037-405efbb']
@@ -25,7 +25,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "b778591390d2e55e86ddd4bacacf5530e9ae8b44"
           python3.12 -m venv "$RUNNER_TEMP/ops"
           "$RUNNER_TEMP/ops/bin/python" -m pip install --only-binary=:all: --quiet --disable-pip-version-check psycopg2-binary==2.9.11 python-dotenv==0.21.0 pandas==2.2.3 numpy==1.26.4
-      - name: Measure on isolated PostgreSQL 18 with read-only source
+      - name: Validate recovery data and apply Operations migration
         shell: bash
         env:
           RAYON_DATABASE_URL: ${{ secrets.RAYON_DATABASE_URL }}
@@ -40,7 +40,7 @@ jobs:
           done
           test -n "$RAYON_DATABASE_URL" || { echo "Operations connection is not configured"; exit 1; }
           "$RUNNER_TEMP/ops/bin/python" -u - 2>/dev/null <<'PY'
-          import gzip, io, hashlib, json
+          import gzip, io, hashlib
           from contextlib import closing
           import os
           import re
@@ -49,7 +49,7 @@ jobs:
           import psycopg2
           from scripts import etl_nebim_load as etl, verify_nebim_load as checks
 
-          BACKUP = 'nebim_restore_4afd68c'
+          BACKUP = 'nebim_restore_b778591'
           ORIGIN = 'public'
           TASK = 'measure'
           tables = [name for pair in etl.TABLES.values() for name in pair]
@@ -185,9 +185,120 @@ jobs:
                   mark('sandbox verified')
                   return budgets
 
+          def digests(records):
+              return {n:h for n,h,b in records}
+
+          def space_guard(c, database_limit, free_segments):
+              # Limit growth relative to the database size confirmed against Railway metrics.
+              c.execute("""SELECT pg_database_size(current_database())<=%s,
+                      (SELECT count(*) FROM pg_ls_waldir()
+                       WHERE name ~ '^[0-9A-F]{24}$' AND name>pg_walfile_name(pg_current_wal_lsn())) >= %s,
+                      NOT EXISTS(SELECT FROM pg_replication_slots),
+                      pg_size_bytes(current_setting('wal_segment_size'))=16777216""",(database_limit,free_segments))
+              need(all(c.fetchone()))
+
+          def secure_copy(db,copies):
+              mark('protect six relations and view definitions')
+              with db,db.cursor() as c:
+                  baseline(c)
+                  space_guard(c,198000000,16)
+                  need(sum(len(b) for n,h,b in copies)<15000000)
+                  c.execute(f"""CREATE SCHEMA {BACKUP};
+                      REVOKE ALL ON SCHEMA {BACKUP} FROM PUBLIC;
+                      CREATE TABLE {BACKUP}.snapshot(
+                        relation_name text PRIMARY KEY, sha256 text NOT NULL, copy_gzip bytea NOT NULL,
+                        created_at timestamptz NOT NULL DEFAULT transaction_timestamp());
+                      REVOKE ALL ON TABLE {BACKUP}.snapshot FROM PUBLIC;
+                      ALTER TABLE {BACKUP}.snapshot ALTER COLUMN copy_gzip SET STORAGE EXTERNAL;
+                      COMMENT ON TABLE {BACKUP}.snapshot IS
+                      'Pre-035 data. Verify SHA-256 after gzip decompression. PostgreSQL COPY text UTF8, ISO YMD, UTC. Load six tables into an empty 026 clone using the original column order. view_definitions contains relname and pg_get_viewdef. Never load over live rows.'""")
+                  c.executemany(f"INSERT INTO {BACKUP}.snapshot (relation_name,sha256,copy_gzip) VALUES(%s,%s,%s)",copies)
+                  c.execute(f"SELECT relation_name,sha256,copy_gzip FROM {BACKUP}.snapshot ORDER BY relation_name")
+                  stored=[(n,h,bytes(b)) for n,h,b in c]
+                  need(digests(stored)==digests(copies))
+                  for n,h,b in stored:
+                      need(hashlib.sha256(gzip.decompress(b)).hexdigest()==h)
+              mark('backup committed and read back')
+              return stored
+
+          def configure(c):
+              c.execute("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='80s'; SET LOCAL idle_in_transaction_session_timeout='80s'; SET LOCAL search_path=public")
+              c.execute("LOCK TABLE "+", ".join(tables+dims)+" IN SHARE ROW EXCLUSIVE MODE")
+
+          def inputs(c):
+              return {t:nrows(c,t) for t in tables}
+
+          def nrows(c,t):
+              c.execute(f"SELECT count(*) FROM {t}")
+              return c.fetchone()[0]
+
+          def reporting(c):
+              etl.check_integrity(c)
+              c.execute("SELECT NOT EXISTS(SELECT FROM v_monthly_revenue_core WHERE net_revenue_tl IS DISTINCT FROM gross_revenue_tl - total_contra_tl)")
+              need(c.fetchone()[0])
+              for view in ('v_procurement_kpis','v_cost_kpis','v_revenue_kpis','v_overview_signals'):
+                  c.execute(f"SELECT 1 FROM {view} LIMIT 1")
+                  need(c.fetchone() is not None)
+          def release(db,saved,budgets):
+              need(budgets[0][0]<=92 and budgets[0][1]<=98 and budgets[1][0]<=68 and budgets[1][1]<=72)
+              mark('verify no change after backup')
+              with db,db.cursor() as c:
+                  baseline(c)
+                  configure(c)
+                  space_guard(c,211000000,14)
+                  need(digests(archive(c))==digests(saved))
+                  counts=inputs(c)
+                  for file in files[:2]:
+                      mark("production " + file)
+                      execute_file(c,file)
+                  mark("validate production lineage and reports")
+                  need(inputs(c)==counts)
+                  reporting(c)
+              mark("035 and 036 committed")
+              with db,db.cursor() as c:
+                  configure(c)
+                  space_guard(c,231000000,8)
+                  need(inputs(c)==counts)
+                  mark("production 037")
+                  execute_file(c,files[2])
+                  need(inputs(c)==counts)
+                  for side,(bronze,fact) in etl.TABLES.items():
+                      fields=', '.join(etl.BRONZE_COL_MAP.values())
+                      c.execute(f"""SELECT NOT EXISTS(SELECT FROM {bronze}
+                          WHERE source_system IS DISTINCT FROM 'nebim_v3'
+                             OR payload_hash IS DISTINCT FROM nebim_payload_hash({fields})
+                             OR source_record_id IS NOT NULL OR extracted_at IS NOT NULL
+                             OR source_updated_at IS NOT NULL OR load_batch_id IS NULL OR loaded_at IS NULL)""")
+                      need(c.fetchone()[0])
+                      data=io.BytesIO()
+                      c.execute("SET LOCAL DateStyle='ISO, YMD'; SET LOCAL TimeZone='UTC'")
+                      c.copy_expert(f"COPY (SELECT bronze_id,source_row_id,load_batch_id,loaded_at,{fields} FROM {bronze} ORDER BY bronze_id) TO STDOUT WITH (FORMAT text)",data)
+                      need(hashlib.sha256(data.getvalue()).hexdigest()==digests(saved)[bronze])
+                  mark("checked every original Bronze value and audit digest")
+                  etl.check_integrity(c)
+              mark("037 committed")
+              db.set_session(readonly=True)
+              mark("verify committed data and classifications")
+              checks.verify(db)
+              with db,db.cursor() as c:
+                  need(inputs(c)==counts)
+                  c.execute("SELECT count(DISTINCT business_bucket) FROM (SELECT business_bucket FROM fact_purchase_lines_clean UNION ALL SELECT business_bucket FROM fact_sales_lines_clean) b")
+                  used=c.fetchone()[0]
+                  need(0<used<=29)
+                  reporting(c)
+              mark(f'verified 035 036 037 and {used} categories')
+
           try:
               copies=snapshot_from_primary()
-              budgets=measure(copies)
+              with closing(psycopg2.connect(os.environ['RAYON_DATABASE_URL'],sslmode='require',connect_timeout=12,
+                                             application_name='nebim_035_037_release')) as db:
+                  need(db.info.ssl_in_use)
+                  with db,db.cursor() as c:
+                      c.execute("SELECT pg_try_advisory_lock(93501,35)")
+                      need(c.fetchone()[0])
+                  saved=secure_copy(db,copies)
+                  budgets=measure(saved)
+                  release(db,saved,budgets)
           except Exception as e:
               detail = ""
               if isinstance(e, ValueError):
