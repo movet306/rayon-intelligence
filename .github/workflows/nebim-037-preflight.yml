@@ -1,0 +1,51 @@
+name: Nebim 037 preflight
+on:
+  push:
+    branches: ['ops/nebim-037-405efbb']
+    paths: ['.github/workflows/nebim-037-preflight.yml']
+permissions: {}
+jobs:
+  preflight:
+    if: github.repository == 'movet306/rayon-intelligence' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check Operations schema in a read-only transaction
+        shell: bash
+        env:
+          RAYON_DATABASE_URL: ${{ secrets.RAYON_DATABASE_URL }}
+          PGCONNECT_TIMEOUT: 12
+          PGSSLMODE: require
+        run: |
+          set -euo pipefail
+          command -v psql >/dev/null || { echo "PostgreSQL client unavailable"; exit 1; }
+          test -n "$RAYON_DATABASE_URL" || { echo "Operations connection is not configured"; exit 1; }
+          # Only fixed status labels can be emitted in public CI logs.
+          result=$(psql -X -qAt -v ON_ERROR_STOP=1 -d "$RAYON_DATABASE_URL" 2>/dev/null <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout = '20s';
+          SET LOCAL lock_timeout = '2s';
+          SET LOCAL search_path = public;
+          SELECT CASE
+            WHEN NOT (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) THEN 'Require TLS'
+            WHEN current_setting('server_version_num')::int < 140000 THEN 'Unsupported server'
+            WHEN pg_is_in_recovery() THEN 'Replica'
+            WHEN to_regclass('public.bronze_nebim_alis_raw') IS NULL
+              OR to_regclass('public.bronze_nebim_satis_raw') IS NULL
+              OR to_regclass('public.fact_purchase_lines_clean') IS NULL
+              OR to_regclass('public.fact_sales_lines_clean') IS NULL
+              OR to_regclass('public.dim_counterparty_mv') IS NULL
+              OR to_regclass('public.v_overview_signals') IS NULL THEN 'Baseline incomplete'
+            WHEN EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+                         AND table_name='bronze_nebim_satis_raw' AND column_name='payload_hash') THEN 'Check 037'
+            WHEN to_regclass('public.nebim_horizons') IS NOT NULL THEN 'Check 036'
+            WHEN to_regprocedure('public.nebim_party_key(text,text)') IS NOT NULL THEN 'Check 035'
+            ELSE 'Check 026' END;
+          ROLLBACK;
+          SQL
+          ) || { echo "Operations read-only preflight failed"; exit 1; }
+          case "$result" in
+            'Check 026'|'Check 035'|'Check 036'|'Check 037') echo "$result" ;;
+            'Require TLS'|'Unsupported server'|'Replica'|'Baseline incomplete') echo "$result"; exit 1 ;;
+            *) echo "Unexpected preflight result"; exit 1 ;;
+          esac
