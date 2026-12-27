@@ -50,7 +50,15 @@ def verify(conn, frames=None):
         cur.execute("SELECT bucket_name FROM dim_business_bucket")
         if not set(BUCKET_RELEVANCE).issubset({row[0] for row in cur}):
             raise ValueError("Incomplete category dictionary")
-        for side, (_, fact) in etl.TABLES.items():
+        for side, (bronze, fact) in etl.TABLES.items():
+            payload = ", ".join(etl.BRONZE_COL_MAP.values())
+            cur.execute(f"""
+                SELECT EXISTS (SELECT FROM {bronze}
+                               WHERE source_system IS DISTINCT FROM 'nebim_v3'
+                                  OR payload_hash IS DISTINCT FROM nebim_payload_hash({payload}))
+            """)
+            if cur.fetchone()[0]:
+                raise ValueError(f"{side}: invalid Bronze source or payload hash")
             if frames is not None and etl.stage(cur, side, frames[side]) != len(
                 frames[side]
             ):

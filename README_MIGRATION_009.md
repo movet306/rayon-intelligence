@@ -14,7 +14,10 @@ python -m pip install -r requirements.txt
 
 **Mevcut Operations kurulumu** için 009–026 serisinin, 016b ve 020b dahil, uygulanmış olduğunu doğrulayın.
 Önce yedekteki bir kopyada deneyin. Eski yükleyiciyi durdurun. 035 mevcut veriyi kontrol eder, tabloları
-kilitler ve yeni sütun ile indeksleri oluşturur. 036 raporları günceller. Aşağıdaki PowerShell komutları
+kilitler ve yeni sütun ile indeksleri oluşturur. 036 raporları günceller. 037 her iki Bronze tablosunu
+kilitler ve mevcut satırların içerik özetlerini hesaplamak için tabloları yeniden yazar. Geçiş için
+bakım süresi ve yeterli disk alanı ayırın. 035 ve 036 zaten uygulandıysa yalnızca 037'yi çalıştırıp
+doğrulamaya geçin. Aşağıdaki PowerShell komutları
 `psql` ve oturumda tanımlı bağlantı değişkenini kullanır.
 
 ```powershell
@@ -23,11 +26,13 @@ psql -X -v ON_ERROR_STOP=1 -d "$env:RAYON_DATABASE_URL" -f migrations/035_nebim_
 if ($LASTEXITCODE) { throw "035 başarısız" }
 psql -X -v ON_ERROR_STOP=1 -d "$env:RAYON_DATABASE_URL" -f migrations/036_nebim_reporting.sql
 if ($LASTEXITCODE) { throw "036 başarısız" }
+psql -X -v ON_ERROR_STOP=1 -d "$env:RAYON_DATABASE_URL" -f migrations/037_nebim_bronze_audit.sql
+if ($LASTEXITCODE) { throw "037 başarısız" }
 python scripts/verify_nebim_load.py --database-only
 ```
 
-Her dosyanın işlemi bağımsızdır. 035 bir kez uygulanır. 036 başarısız olursa sorun giderildikten
-sonra yalnızca 036 tekrar çalıştırılır. Yeni sunucu ve yükleyici iki geçişi de gerektirir.
+Her dosya bağımsız bir işlemde bir kez uygulanır. Hata giderildikten sonra ilk eksik dosyadan
+devam edin. Güncel yükleyici ve doğrulama betiği 037 dahil tüm geçişleri gerektirir.
 Geri alma için uygulama sürümüyle uyumlu veritabanı yedeğini kullanın.
 
 **Boş bir Operations kurulumu** için yalnızca aşağıdaki betiği kullanın. Betik Operations
@@ -56,7 +61,7 @@ python scripts/verify_nebim_load.py
 3. Yükleyici, aynı yön ve cari kimliğindeki belge numarasını tek fatura sayar. Numara yoksa aynı
    günün numarasız satırlarını birlikte değerlendirir. Kimlik, vergi numarasına ve bu yoksa kırpılmış
    unvana dayanır. Kimlik değişirse aynı belgenin tanınacağı garanti edilemez.
-4. Karşılaştırma PostgreSQL veri tiplerine çevrilmiş 17 alanın tümünü ve satırların tekrar sayısını
+4. Karşılaştırma PostgreSQL veri tiplerine çevrilmiş 17 alanı, ERP satır kimliğini ve satırların tekrar sayısını
    kullanır. Sıralama değişebilir. Tam eşleşen belgeler atlanır. Aynı belge içinde iki eş satır korunur.
    Yeni faturalar eklenir. Eksik veya değişen bir belge iki sayfanın yüklemesini de durdurur. Kaynaktan
    kaybolan kayıtlar otomatik silinmez. Bu yöntem canlı güncelleme veya iptal takibi sağlamaz.
@@ -66,6 +71,41 @@ python scripts/verify_nebim_load.py
 6. Doğrulama ham girdinin veritabanında yer aldığını, geçmiş kayıtların bire bir bağlantısını,
    sınıflandırmaları, cari özetleri ve net gelir aritmetiğini denetler. Hata durumunda sıfırdan farklı
    çıkış kodu döner. Doğrulama bağımsızdır ve daha önce tamamlanmış bir yüklemeyi geri almaz.
+
+## Bronze kaynak bilgileri
+
+`bronze_nebim_alis_raw` ve `bronze_nebim_satis_raw` aynı yedi alanı içerir.
+Eski 17 sütunlu dosyalar da yüklenebilir. Silver'dan ilgili Bronze satırına `bronze_id` ile ulaşılır.
+
+| Alan | Nasıl doldurulur |
+| --- | --- |
+| `source_system` | Her iki tablo yalnız Nebim V3 verisi kabul eder. Değer `nebim_v3` olarak atanır. |
+| `source_record_id` | Varsa kaynaktaki kalıcı fatura satırı kimliği. Alış ve satış içinde ayrı ayrı benzersizdir. Excel satır sırası `source_row_id` ayrı tutulur. |
+| `source_updated_at` | ERP'nin satır için bildirdiği son değişiklik zamanı. |
+| `load_batch_id` | Aynı işlemde eklenen yeni satırların ortak UUID değeri. |
+| `extracted_at` | ERP dışa aktarımının bilinen zamanı. |
+| `loaded_at` | PostgreSQL yükleme işleminin başlangıç zamanı. |
+| `payload_hash` | PostgreSQL'in 17 fatura alanından ürettiği 64 karakterlik SHA-256 özeti. |
+
+Excel'e isteğe bağlı olarak `source_record_id`, `source_updated_at` ve `extracted_at` başlıkları
+eklenebilir. Kimlikleri metin olarak, saatleri UTC farkı içeren ISO 8601 metni olarak verin.
+Tüm dosya tek seferde alındıysa `extracted_at` sütunu yerine gerçek aktarım zamanını komutla
+verebilirsiniz. Aşağıdaki tarih yalnızca örnektir.
+
+```powershell
+python scripts/classify_nebim_v3.py "data/alis-satis.xlsx" --extracted-at "2026-04-02T11:00:00+03:00"
+```
+
+Kaynakta bulunmayan üç alan `NULL` kalır. Boş hücreler eksik değer sayılır. Excel'de `NA` ve
+`NULL` gibi metinler artık aynen okunur. Önceki okuyucunun bu metinleri boş saydığı eski
+faturalar tekrar yüklenirken fark oluşabilir. 037 eski kayıtların yükleme kimliğini ve zamanını korur.
+Özette PostgreSQL'e çevrilmiş değerler kullanılır. Satır sırası, kimlikler ve aktarım zamanları
+özete girmez. Aynı içeriğe sahip birden fazla gerçek satır aynı özeti taşıyabilir.
+Doğrulama betiği özeti yeniden hesaplar. Bu kontrol orijinal Excel dosyasının birebir doğrulamasını sağlamaz.
+
+Tekrar aktarımda sadece zamanlar değişirse ilk kayıt korunur. Önceden kaydedilen faturada bir ERP
+satır kimliği eklenir, kaybolur veya değişirse yükleme durur. Başka bir faturada aynı satır kimliğinin
+tekrar kullanılması da engellenir. Bu durumlarda kaynak kayıtlarını karşılaştırmadan devam etmeyin.
 
 ## Çakışmalar ve yeniden sınıflandırma
 

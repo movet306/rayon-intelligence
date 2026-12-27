@@ -22,3 +22,4 @@
 \ir ../migrations/026_v_overview_signals.sql
 \ir ../migrations/035_nebim_lineage.sql
 \ir ../migrations/036_nebim_reporting.sql
+\ir ../migrations/037_nebim_bronze_audit.sql

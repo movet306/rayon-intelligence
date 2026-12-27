@@ -17,6 +17,7 @@ Outputs (in outputs/v3/):
     satis_raw.pkl
     classification_summary.txt
 """
+import argparse
 import os
 import sys
 import uuid
@@ -638,7 +639,13 @@ def classify_frame(raw, side):
 
 def main():
     default_path = r"C:\Projects\rayon-intelligence\data\ALIŞ SATIŞ 22042026.xlsx"
-    src = sys.argv[1] if len(sys.argv) > 1 else default_path
+    parser = argparse.ArgumentParser(description="Prepare a Nebim invoice export")
+    parser.add_argument("workbook", nargs="?", default=default_path)
+    parser.add_argument(
+        "--extracted-at", help="Known ERP export time with UTC offset, for both sheets"
+    )
+    args = parser.parse_args()
+    src = args.workbook
 
     if not os.path.exists(src):
         print(f"ERROR: File not found: {src}")
@@ -648,11 +655,19 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Loading: {src}")
-    # Preserve leading zeros in identifiers stored as text in Excel.
-    ids = dict.fromkeys(["Vergi Numarası", "E-Fatura Seri Numarası", "Hesap Kodu"], str)
+    # Preserve leading zeros and literal text like "NA" in exported identifiers.
+    ids = dict.fromkeys(
+        ["Vergi Numarası", "E-Fatura Seri Numarası", "Hesap Kodu", "source_record_id"], str
+    )
+    options = {"dtype": ids, "keep_default_na": False, "na_values": [""]}
     with pd.ExcelFile(src) as workbook:
-        alis_raw = workbook.parse("ALIŞ", dtype=ids)
-        satis_raw = workbook.parse("SATIŞ", dtype=ids)
+        alis_raw = workbook.parse("ALIŞ", **options)
+        satis_raw = workbook.parse("SATIŞ", **options)
+    if args.extracted_at is not None:
+        for frame in (alis_raw, satis_raw):
+            if "extracted_at" in frame:
+                parser.error("Use either the extracted_at column or --extracted-at")
+            frame["extracted_at"] = args.extracted_at
     alis_clean = classify_frame(alis_raw, "ALIS")
     satis_clean = classify_frame(satis_raw, "SATIS")
 

@@ -1,8 +1,10 @@
-"""Load complete Nebim invoices atomically. Requires Operations migrations through 035."""
+"""Load complete Nebim invoices atomically. Requires Operations migrations through 037."""
 
 import argparse
 import os
 import uuid
+from datetime import datetime
+from numbers import Integral
 from pathlib import Path
 
 import pandas as pd
@@ -27,7 +29,11 @@ DOCUMENT_KEY = (
     "cari_hesap_aciklamasi, fatura_tarihi)"
 )
 
-# Bronze table columns (17 source columns + audit)
+# Optional provenance travels with each source line. PostgreSQL supplies the
+# fixed system name, load timestamp and generated digest for these two tables.
+SOURCE_FIELDS = ("source_record_id", "source_updated_at", "extracted_at")
+
+# Typed invoice payload, in the order used by nebim_payload_hash.
 BRONZE_COL_MAP = {
     "Fatura Tarihi": "fatura_tarihi",
     "E-Fatura Seri Numarası": "e_fatura_seri_numarasi",
@@ -84,18 +90,60 @@ def _safe(val):
     return val
 
 
+def _timestamp(value, field):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.strip())
+        except ValueError:
+            raise ValueError(
+                f"{field}: expected an ISO 8601 timestamp with offset"
+            ) from None
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError(f"{field}: timezone offset required")
+    return value
+
+
+def _source_rows(frame):
+    if (
+        "source_system" in frame
+        and not frame["source_system"].dropna().eq("nebim_v3").all()
+    ):
+        raise ValueError("source_system must be nebim_v3 for Nebim invoice exports")
+    # Require the original 17 columns, even when there is no audit information.
+    values = frame[list(BRONZE_COL_MAP)].itertuples(index=False, name=None)
+    metadata = frame.reindex(columns=SOURCE_FIELDS).itertuples(index=False, name=None)
+    for idx, (row, audit) in enumerate(zip(values, metadata, strict=True)):
+        record_id, updated, extracted = map(_safe, audit)
+        if record_id is not None:
+            if isinstance(record_id, bool) or not isinstance(
+                record_id, (str, Integral)
+            ):
+                raise ValueError("source_record_id must be text or an integer")
+            record_id = str(record_id).strip() or None
+        yield (
+            idx,
+            *map(_safe, row),
+            record_id,
+            _timestamp(updated, "source_updated_at"),
+            _timestamp(extracted, "extracted_at"),
+        )
+
+
 def stage(cur, side, frame):
     """Coerce to the same PostgreSQL types/precision as Bronze before comparing."""
     bronze, _ = TABLES[side]
     temp = f"incoming_{side.lower()}"
-    cols = ", ".join(BRONZE_COL_MAP.values())
+    cols = ", ".join([*BRONZE_COL_MAP.values(), "source_record_id"])
     cur.execute(f"""
         CREATE TEMP TABLE {temp} ON COMMIT DROP AS
-        SELECT source_row_id, {cols} FROM {bronze} WITH NO DATA
+        SELECT source_row_id, {cols}, source_updated_at, extracted_at
+        FROM {bronze} WITH NO DATA
     """)
-    values = frame[list(BRONZE_COL_MAP)].itertuples(index=False, name=None)
-    rows = ((idx, *map(_safe, row)) for idx, row in enumerate(values))
-    execute_values(cur, f"INSERT INTO {temp} VALUES %s", rows, page_size=1000)
+    execute_values(
+        cur, f"INSERT INTO {temp} VALUES %s", _source_rows(frame), page_size=1000
+    )
     cur.execute(
         f"SELECT count(*) FROM {temp} WHERE fatura_tarihi IS NULL OR net_tutar_y IS NULL"
     )
@@ -106,7 +154,8 @@ def stage(cur, side, frame):
     )
     cur.execute(f"ANALYZE {temp}")
     # A multiset comparison preserves legitimate identical lines in one invoice.
-    # A changed document is ambiguous without a stable Nebim line ID.
+    # Compare IDs with their payloads, never offsets or observation times.
+    # An ID change (including newly supplied or missing IDs) needs reconciliation.
     cur.execute(f"""
         CREATE TEMP TABLE seen_{side.lower()} ON COMMIT DROP AS
         WITH previous AS (
@@ -120,8 +169,9 @@ def stage(cur, side, frame):
                   FROM previous p) x GROUP BY doc
         ), incoming AS (
             SELECT doc, jsonb_agg(payload ORDER BY payload) AS items
-            FROM (SELECT doc, to_jsonb(i) - 'source_row_id' AS payload
-                  FROM {temp} i WHERE doc IN (SELECT doc FROM stored)) x GROUP BY doc
+            FROM (SELECT doc, to_jsonb(i) AS payload
+                  FROM (SELECT doc, {cols} FROM {temp}
+                        WHERE doc IN (SELECT doc FROM stored)) i) x GROUP BY doc
         )
         SELECT doc, stored.items = incoming.items AND batches = 1 AS matches
         FROM stored JOIN incoming USING (doc)
@@ -235,7 +285,7 @@ def load(conn, frames=None, *, reclassify=False):
             batch = str(uuid.uuid4())
             for side, (bronze, _) in TABLES.items():
                 skipped = stage(cur, side, frames[side])
-                cols = ", ".join(BRONZE_COL_MAP.values())
+                cols = ", ".join([*BRONZE_COL_MAP.values(), *SOURCE_FIELDS])
                 cur.execute(
                     f"""
                     INSERT INTO {bronze} (source_row_id, load_batch_id, {cols})

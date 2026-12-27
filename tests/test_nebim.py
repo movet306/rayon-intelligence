@@ -85,6 +85,7 @@ OPERATIONS = [
     .splitlines()
     if line.startswith(r"\ir ")
 ]
+UPGRADE_INDEX = OPERATIONS.index("035_nebim_lineage")
 DSN = os.getenv("TEST_DATABASE_URL")
 
 
@@ -99,7 +100,7 @@ class Operations(unittest.TestCase):
         with self.db.cursor() as cur:
             cur.execute(f"CREATE SCHEMA {schema}")
             self.addCleanup(self.drop_schema, schema)
-            for migration in OPERATIONS[:-2]:
+            for migration in OPERATIONS[:UPGRADE_INDEX]:
                 cur.execute(
                     (MIGRATIONS / (migration + ".sql")).read_text(encoding="utf-8")
                 )
@@ -111,7 +112,7 @@ class Operations(unittest.TestCase):
         self.db.autocommit = True
         try:
             with self.db.cursor() as cur:
-                for migration in OPERATIONS[-2:]:
+                for migration in OPERATIONS[UPGRADE_INDEX:]:
                     cur.execute(
                         (MIGRATIONS / (migration + ".sql")).read_text(encoding="utf-8")
                     )
@@ -306,7 +307,18 @@ class Operations(unittest.TestCase):
             SELECT 'ALIS',source_row_id,load_batch_id,net_tutar_y,'utilities','v3'
             FROM bronze_nebim_alis_raw
         """)
+        original = self.query(
+            "SELECT load_batch_id, loaded_at FROM bronze_nebim_alis_raw"
+        )
         self.upgrade()
+        self.assertEqual(
+            self.query("""
+                SELECT load_batch_id, loaded_at, source_system, source_record_id,
+                       source_updated_at, extracted_at, payload_hash ~ '^[0-9a-f]{64}$'
+                FROM bronze_nebim_alis_raw
+            """),
+            [(*original[0], "nebim_v3", None, None, None, True)],
+        )
         self.assertEqual(
             self.query("SELECT bronze_id FROM fact_purchase_lines_clean"), [(1,)]
         )
@@ -382,6 +394,95 @@ class Operations(unittest.TestCase):
         self.assertEqual(self.query("SELECT count(*) FROM v_kpi_latest_month"), [(12,)])
         checks.verify(self.db, frames)
 
+    def test_optional_provenance_preserves_first_observation(self):
+        frames = sample()
+        for frame in frames.values():
+            frame["source_system"] = "nebim_v3"
+            frame["source_record_id"] = [str(i).zfill(6) for i in range(len(frame))]
+            frame["source_updated_at"] = "2026-04-02T08:30:00+03:00"
+            frame["extracted_at"] = pd.Timestamp("2026-04-02T09:00:00+03:00")
+        batch = etl.load(self.db, frames)["batch_id"]
+        queries = [
+            f"""SELECT b.source_system, b.source_record_id, b.load_batch_id::text,
+                       b.source_updated_at = '2026-04-02 05:30:00+00'::timestamptz,
+                       b.extracted_at = '2026-04-02 06:00:00+00'::timestamptz,
+                       b.loaded_at = f.loaded_at, b.payload_hash ~ '^[0-9a-f]{{64}}$'
+                FROM {bronze} b JOIN {fact} f USING (bronze_id) WHERE b.source_row_id = 0"""
+            for bronze, fact in etl.TABLES.values()
+        ]
+        for frame in frames.values():
+            frame["extracted_at"] = "2026-04-05T06:00:00Z"
+            frame["source_updated_at"] = "2026-04-04T06:00:00Z"
+        retry = {side: frame.iloc[::-1] for side, frame in frames.items()}
+        self.assertIsNone(etl.load(self.db, retry)["batch_id"])
+        etl.load(self.db, reclassify=True)
+        checks.verify(self.db, retry)
+        for sql in queries:
+            self.assertEqual(
+                self.query(sql), [("nebim_v3", "000000", batch, True, True, True, True)]
+            )
+
+    def test_source_id_conflicts_abort_both_sheets(self):
+        frames = sample()
+        frames["SATIS"]["source_record_id"] = ["A", "B", "C", "D", "E"]
+        etl.load(self.db, frames)
+        frames["ALIS"] = frames["ALIS"].iloc[:1].copy()
+        frames["ALIS"]["E-Fatura Seri Numarası"] = "NEW"
+        frames["SATIS"] = frames["SATIS"].iloc[:1].copy()
+        frames["SATIS"]["source_record_id"] = "B"
+        with self.assertRaisesRegex(ValueError, "changed"):
+            etl.load(self.db, frames)
+        frames["SATIS"]["E-Fatura Seri Numarası"] = "OTHER"
+        with self.assertRaises(psycopg2.errors.UniqueViolation):
+            etl.load(self.db, frames)
+        self.assertEqual(
+            self.query("SELECT count(*) FROM bronze_nebim_alis_raw"), [(8,)]
+        )
+        self.assertEqual(
+            self.query("SELECT count(*) FROM bronze_nebim_satis_raw"), [(5,)]
+        )
+
+    def test_invalid_provenance_rolls_back(self):
+        for field, value in [
+            ("source_updated_at", "2026-04-01T15:45:00"),
+            ("extracted_at", "unparseable"),
+            ("source_system", "other"),
+            ("source_record_id", 123.4),
+        ]:
+            with self.subTest(field=field):
+                frames = sample()
+                frames["SATIS"][field] = value
+                with self.assertRaisesRegex(ValueError, field):
+                    etl.load(self.db, frames)
+                self.assertEqual(
+                    self.query("SELECT count(*) FROM bronze_nebim_alis_raw"), [(0,)]
+                )
+
+    def test_payload_hash_ignores_audit_and_preserves_duplicates(self):
+        frames = sample()
+        frame = frames["ALIS"].iloc[[0, 0, 0]].copy().reset_index(drop=True)
+        frame["source_record_id"] = ["x", "y", "z"]
+        frame["extracted_at"] = [None, "2026-04-02T10:00:00Z", None]
+        frame.loc[2, "Miktar"] = 1001
+        frames["ALIS"] = frame
+        etl.load(self.db, frames)
+        hashes = self.query(
+            "SELECT payload_hash FROM bronze_nebim_alis_raw ORDER BY source_row_id"
+        )
+        self.assertEqual(hashes[0], hashes[1])
+        self.assertNotEqual(hashes[1], hashes[2])
+        self.assertEqual(
+            self.query("""
+            SELECT count(*) FROM bronze_nebim_satis_raw WHERE source_record_id IS NULL
+              AND source_updated_at IS NULL AND extracted_at IS NULL
+        """),
+            [(5,)],
+        )
+        self.query("SET DateStyle = 'ISO, DMY'; SET TIME ZONE 'Europe/Istanbul'")
+        checks.verify(self.db, frames)
+        with self.assertRaises(psycopg2.errors.GeneratedAlways):
+            self.query("UPDATE bronze_nebim_alis_raw SET payload_hash = 'manual'")
+
     def test_workbook_to_cli(self):
         import subprocess
         import sys
@@ -391,11 +492,19 @@ class Operations(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             book = Path(folder, "demo.xlsx")
             frames = sample()
+            frames["ALIS"]["source_record_id"] = [f"00{i}" for i in range(8)]
+            frames["ALIS"].loc[0, "source_record_id"] = "NA"
+            frames["ALIS"]["source_updated_at"] = "2026-04-01T20:15:00+03:00"
             with pd.ExcelWriter(book, engine="openpyxl") as writer:
                 frames["ALIS"].to_excel(writer, sheet_name="ALIŞ", index=False)
                 frames["SATIS"].to_excel(writer, sheet_name="SATIŞ", index=False)
             for command in [
-                ["classify_nebim_v3.py", str(book)],
+                [
+                    "classify_nebim_v3.py",
+                    str(book),
+                    "--extracted-at",
+                    "2026-04-02T07:00:00Z",
+                ],
                 ["etl_nebim_load.py"],
                 ["etl_nebim_load.py"],
                 ["verify_nebim_load.py"],
@@ -412,6 +521,27 @@ class Operations(unittest.TestCase):
                     timeout=60,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self.query(
+                    "SELECT source_record_id FROM bronze_nebim_alis_raw WHERE source_row_id=0"
+                ),
+                [("NA",)],
+            )
+            self.assertEqual(
+                self.query("""
+                SELECT source_record_id, source_updated_at = '2026-04-01 17:15:00+00'::timestamptz,
+                       extracted_at = '2026-04-02 07:00:00+00'::timestamptz
+                  FROM bronze_nebim_alis_raw WHERE source_row_id=1
+            """),
+                [("001", True, True)],
+            )
+            self.assertEqual(
+                self.query("""
+                SELECT count(*) FROM bronze_nebim_satis_raw WHERE source_record_id IS NULL
+                  AND extracted_at = '2026-04-02 07:00:00+00'::timestamptz
+            """),
+                [(5,)],
+            )
             self.assertEqual(
                 self.query("SELECT total_12m_tl FROM v_procurement_kpis"), [(250000,)]
             )

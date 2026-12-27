@@ -4347,10 +4347,10 @@ Companion docs in this repository:
 
 ## The deployment context: read this first
 
-Operations Intelligence processes Nebim V3 ALIŞ and SATIŞ exports in batches. [Setup, upgrade and verification](README_MIGRATION_009.md) covers both new and existing installations. Apply migrations 035 and 036 before starting the upgraded loader or dashboard.
+Operations Intelligence processes Nebim V3 ALIŞ and SATIŞ exports in batches. [Setup, upgrade and verification](README_MIGRATION_009.md) covers both new and existing installations. Apply Operations migrations 035, 036 and 037 in order before starting the upgraded loader or dashboard.
 
 - **Current workflow.** Python prepares a pair of raw exports. The loader reconciles complete documents in PostgreSQL, classifies the persisted Bronze rows in Python, validates Silver and refreshes the counterparty summary in one transaction.
-- **Planned integration.** Live API access, stable source line IDs, correction events and webhooks require an approved source contract. The batch loader has no live Nebim connection.
+- **Planned integration.** The loader accepts source line IDs when supplied. Live API access, change tracking and webhooks require an approved source contract. The batch loader has no live Nebim connection.
 - **Reading the examples.** The five-year row counts, screenshots, KPI percentages and timings below describe a historical export. They predate the reporting changes in 036. Recompute them against the deployed dataset before using them for decisions.
 
 The section [From batch to real-time, what the API integration unlocks](#from-batch-to-real-time--what-the-api-integration-unlocks) at the bottom of this document lays out exactly what changes when the live API lands, with concrete operational benefits per dashboard surface.
@@ -4491,8 +4491,8 @@ rayon-intelligence/
 │   │   └── style.v5.css                          # Dark theme, design tokens
 │   └── db.py                                     # Pool + _rows() helper + @with_shared_conn
 │
-├── migrations/                                    # 47 numbered SQL migrations across all modules
-│   │  # Operations Intelligence migrations (this module, 17 migrations from 009 to 026)
+├── migrations/                                    # SQL migrations across all modules
+│   │  # Operations Intelligence migrations (009–026 including 016b and 020b, then 035–037)
 │   ├── 009_nebim_foundation.sql                  # Bronze + fact table DDL (19 KB)
 │   ├── 010_gold_views_operations.sql             # Initial 19-view stack (34 KB, largest)
 │   ├── 011_contra_anomaly_view.sql               # v_contra_anomaly_detail (11 KB)
@@ -4510,7 +4510,10 @@ rayon-intelligence/
 │   ├── 023_v_cost_kpis.sql                       # Cost Structure KPI strip
 │   ├── 024_rescope_procurement_to_raw_materials  # The critical scope narrowing
 │   ├── 025_v_cost_movers.sql                     # Biggest increase/decrease/CV
-│   └── 026_v_overview_signals.sql                # 4-slot signals strip rules
+│   ├── 026_v_overview_signals.sql                # 4-slot signals strip rules
+│   ├── 035_nebim_lineage.sql                     # Bronze/Silver integrity and normalized weights
+│   ├── 036_nebim_reporting.sql                   # Consistent reporting definitions
+│   └── 037_nebim_bronze_audit.sql                # Source metadata and invoice line digests
 │
 ├── scrapers/                                      # No scrapers for Operations Intelligence (ERP-sourced, not web-scraped)
 │   │  # Other modules' scrapers
@@ -4545,7 +4548,7 @@ rayon-intelligence/
     └── TENDER_INTELLIGENCE.md
 ```
 
-The [Operations installation script](scripts/setup_nebim.sql) lists the exact files in execution order. Several unrelated migrations share numeric prefixes. Migration 035 adds integrity checks and weight normalization. Migration 036 aligns reporting definitions.
+The [Operations installation script](scripts/setup_nebim.sql) lists the exact files in execution order. Several unrelated migrations share numeric prefixes. Migration 035 adds integrity checks and weight normalization. Migration 036 aligns reporting definitions. Migration 037 adds provenance fields and computes a digest for every Bronze row, including historical rows. It rewrites and locks both Bronze tables.
 
 ---
 
@@ -4565,7 +4568,7 @@ The loader maps the 17 exported fields to typed PostgreSQL columns.
 | `vergi_dairesi` | text | Tax office |
 | `vergi_numarasi` | text | Tax ID, **the canonical counterparty key** |
 | `kdv_orani` | numeric | VAT rate |
-| `birim_cinsi` | text | Unit type (KG, M, ADET, etc.) |
+| `birim_cinsi_1` | text | Bronze unit type, mapped to `birim_cinsi` in Silver |
 | `miktar` | numeric | Quantity |
 | `vergi_haric_tutar_y` | numeric | Amount before VAT, in TL (yerli) |
 | `kdv_y`, `net_tutar_y` | numeric | VAT amount, net amount, in TL |
@@ -4590,7 +4593,19 @@ A future adapter would need to map the available ERP fields to the warehouse sch
 | `bronze_nebim_alis_raw` | 60,768 | Typed Nebim V3 ALIŞ (purchase) export |
 | `bronze_nebim_satis_raw` | 50,589 | Typed Nebim V3 SATIŞ (sales) export |
 
-A successful import of new records assigns a UUID batch identifier and a UTC-aware load time. Unchanged documents retain their original batch. The loader preserves the source fields and never overwrites existing Bronze rows.
+Both invoice tables use the same audit fields. Silver references the original row via `bronze_id`.
+
+| Field | Meaning |
+| --- | --- |
+| `source_system` | Fixed to `nebim_v3` for these two tables, including historical exports. |
+| `source_record_id` | Optional ERP line identifier, unique within each side. The zero-based `source_row_id` remains a separate file position. |
+| `source_updated_at` | Optional last modification time supplied by the ERP. |
+| `load_batch_id` | UUID shared by the new purchase and sales rows in one import. |
+| `extracted_at` | Optional source export time, supplied per row or once via `--extracted-at` during workbook preparation. |
+| `loaded_at` | PostgreSQL transaction start time for the original load. |
+| `payload_hash` | Stored SHA-256 digest of the 17 typed business values, excluding audit fields and row position. Identical lines can share a digest. |
+
+The original 17-column workbook still works. Optional input columns use the exact names above and timestamps must include a UTC offset. Missing source IDs and times remain null. The migration preserves existing batch IDs and load times. Replays keep the first observation even if export times change. Adding, changing or removing a line ID on an existing invoice requires reconciliation. The verifier recalculates each digest from the stored business values.
 
 ### Silver tables: cleaned + classified facts
 
