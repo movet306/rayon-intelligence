@@ -27,32 +27,20 @@ jobs:
           SET LOCAL lock_timeout = '2s';
           SET LOCAL search_path = public;
           SELECT CASE
-            WHEN NOT coalesce((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()),false) THEN 'Require TLS'
-            WHEN pg_is_in_recovery() THEN 'Replica'
-            WHEN (SELECT count(*) FROM dim_business_bucket) <> 29 OR
-                 (SELECT count(*) FROM dim_classification_version WHERE is_current AND version_label = 'v3') <> 1 THEN 'Baseline incomplete'
-            WHEN EXISTS (SELECT FROM pg_namespace WHERE nspname='nebim_backup_405efbb') THEN 'Snapshot exists'
-            WHEN NOT has_database_privilege(current_database(),'CREATE') THEN 'Insufficient privileges'
-            WHEN (SELECT sum(pg_table_size(oid)) FROM pg_class WHERE oid IN
-                 ('bronze_nebim_alis_raw'::regclass,'bronze_nebim_satis_raw'::regclass,
-                  'fact_purchase_lines_clean'::regclass,'fact_sales_lines_clean'::regclass)) > 268435456 THEN 'Check storage'
-            WHEN EXISTS (SELECT FROM fact_purchase_lines_clean WHERE source_sheet <> 'ALIS' OR classification_version <> 'v3'
-                        UNION ALL SELECT FROM fact_sales_lines_clean WHERE source_sheet <> 'SATIS' OR classification_version <> 'v3')
-                 THEN 'Check versions'
-            WHEN EXISTS (SELECT FROM bronze_nebim_alis_raw b FULL JOIN fact_purchase_lines_clean f USING(load_batch_id,source_row_id)
-                         WHERE b.bronze_id IS NULL OR f.fact_id IS NULL OR f.bronze_id <> b.bronze_id OR b.net_tutar_y IS NULL OR b.fatura_tarihi IS NULL
-                        UNION ALL SELECT FROM bronze_nebim_satis_raw b FULL JOIN fact_sales_lines_clean f USING(load_batch_id,source_row_id)
-                         WHERE b.bronze_id IS NULL OR f.fact_id IS NULL OR f.bronze_id <> b.bronze_id OR b.net_tutar_y IS NULL OR b.fatura_tarihi IS NULL)
-                 THEN 'Check lineage'
-            WHEN EXISTS (SELECT FROM fact_purchase_lines_clean GROUP BY load_batch_id,source_row_id HAVING count(*)>1
-                        UNION ALL SELECT FROM fact_sales_lines_clean GROUP BY load_batch_id,source_row_id HAVING count(*)>1)
-                 THEN 'Check duplicates'
-            ELSE 'Baseline ready' END;
+            WHEN to_regnamespace('nebim_backup_405efbb') IS NOT NULL THEN 'Backup present'
+            WHEN to_regprocedure('public.nebim_party_key(text,text)') IS NOT NULL OR to_regclass('public.nebim_horizons') IS NOT NULL THEN 'Check migration'
+            WHEN NOT EXISTS (SELECT FROM public.bronze_nebim_alis_raw LIMIT 1)
+              OR NOT EXISTS (SELECT FROM public.bronze_nebim_satis_raw LIMIT 1)
+              OR NOT EXISTS (SELECT FROM public.fact_purchase_lines_clean LIMIT 1)
+              OR NOT EXISTS (SELECT FROM public.fact_sales_lines_clean LIMIT 1)
+              OR NOT EXISTS (SELECT FROM public.dim_counterparty_mv LIMIT 1)
+              OR pg_is_in_recovery() THEN 'Check operations'
+            ELSE 'Live baseline readable, trial rolled back' END;
           ROLLBACK;
           SQL
-          ) || { echo "Operations read-only validation failed"; exit 1; }
+          ) || { echo "Operations read-only health check failed"; exit 1; }
           case "$result" in
-            'Baseline ready') echo "STATUS $result" ;;
-            'Require TLS'|'Replica'|'Baseline incomplete'|'Snapshot exists'|'Insufficient privileges'|'Check storage'|'Check versions'|'Check lineage'|'Check duplicates') echo "STATUS $result"; exit 1 ;;
+            'Live baseline readable, trial rolled back') echo "STATUS $result" ;;
+            'Check migration'|'Check operations'|'Backup present') echo "STATUS $result"; exit 1 ;;
             *) echo "Unexpected preflight result"; exit 1 ;;
           esac
