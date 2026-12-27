@@ -3986,7 +3986,7 @@ function renderRevenueKpis(d) {
         <div class="proc-kpi-value-sm">${_fmtTL(avgMonthly)}</div>
       </div>
       <div class="proc-kpi-card proc-kpi-small">
-        <div class="proc-kpi-label">Contra share of gross</div>
+        <div class="proc-kpi-label" title="Returns and discounts from both sheets divided by gross product and service revenue">Contra / gross · 12m</div>
         <div class="proc-kpi-value-sm">${_fmtPct(d.contra_share_pct)}</div>
       </div>
       <div class="proc-kpi-card proc-kpi-small">

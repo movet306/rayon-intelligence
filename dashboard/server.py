@@ -20,9 +20,9 @@ from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-load_dotenv(override=True)  # override existing empty env vars from .env
+load_dotenv()
 
-DB_URL = os.environ.get("RAYON_DATABASE_URL") or os.environ.get("DATABASE_URL", "")
+DB_URL = os.environ.get("RAYON_DATABASE_URL")
 STATIC_DIR = Path(__file__).parent / "static"
 
 # ── Live CNY/USD rate with 1-hour in-process cache ───────────────────────────
@@ -94,6 +94,8 @@ _pool: ThreadedConnectionPool | None = None
 def _get_pool() -> ThreadedConnectionPool:
     global _pool
     if _pool is None:
+        if not DB_URL:
+            raise RuntimeError("RAYON_DATABASE_URL is required for Operations")
         _pool = ThreadedConnectionPool(minconn=1, maxconn=8, dsn=DB_URL)
     return _pool
 
@@ -1511,7 +1513,7 @@ def internal_procurement_trend(
             rows_eur_invoiced
         FROM v_monthly_procurement_by_bucket
         WHERE month >= (
-            SELECT (DATE_TRUNC('month', MAX(fatura_tarihi)) - (%s || ' months')::interval)::date
+            SELECT (date_trunc('month', max(fatura_tarihi)) - (%s - 1) * interval '1 month')::date
             FROM fact_purchase_lines_clean
         )
         ORDER BY month, business_bucket
@@ -1549,7 +1551,7 @@ def internal_cost_structure_trend(
             amount_try_d::float              AS amount_try_d
         FROM v_monthly_cost_structure
         WHERE month >= (
-            SELECT (DATE_TRUNC('month', MAX(fatura_tarihi)) - (%s || ' months')::interval)::date
+            SELECT (date_trunc('month', max(fatura_tarihi)) - (%s - 1) * interval '1 month')::date
             FROM fact_purchase_lines_clean
         )
         ORDER BY month, business_bucket
@@ -1598,8 +1600,8 @@ def internal_revenue_trend(
             yarn_resale_tl::float            AS yarn_resale_tl
         FROM v_monthly_revenue_core
         WHERE month >= (
-            SELECT (DATE_TRUNC('month', MAX(fatura_tarihi)) - (%s || ' months')::interval)::date
-            FROM fact_sales_lines_clean
+            SELECT (date_trunc('month', revenue) - (%s - 1) * interval '1 month')::date
+            FROM nebim_horizons
         )
         ORDER BY month
     """, [months])
@@ -1693,7 +1695,7 @@ def internal_procurement_currency_trend():
 
 
 # ── /api/internal/top-suppliers ────────────────────────────────────────────
-# Panel 1 list. Top N suppliers by spend in cost-relevant buckets (last 12 months).
+# Panel 1 list. Top N suppliers by spend in raw-material buckets (last 12 months).
 
 @app.get("/api/internal/top-suppliers")
 def internal_top_suppliers(
@@ -2127,18 +2129,9 @@ def counterparty_detail(
         return {"error": "counterparty not found"}, 404
     h = header[0]
 
-    # Reconstruct the WHERE clause used by the view to filter rows for this counterparty
-    if h["is_verified"]:
-        # vergi_numarasi stored as-is (e.g. 'REDACTED_TAX_ID.0') — direct equality
-        # matches the index idx_fact_purch_vn_date / idx_fact_sales_vn_date.
-        cp_filter = "vergi_numarasi = %s"
-        cp_param = h["vergi_numarasi"]
-    else:
-        # Unverified: tax id missing/zero — match by raw display name
-        # Index idx_fact_purch_cariname_date / idx_fact_sales_cariname_date.
-        cp_filter = """(vergi_numarasi IS NULL OR vergi_numarasi IN ('', '0', '0.0'))
-                       AND cari_hesap_aciklamasi = %s"""
-        cp_param = h["display_name"]
+    # Match the indexed side-specific identity used by the dashboard and MV.
+    cp_filter = "nebim_party_key(vergi_numarasi, cari_hesap_aciklamasi) = %s"
+    cp_param = canonical_key
 
     # Data horizon (anchor for "trailing N months")
     horizon_row = _rows(f"SELECT MAX(fatura_tarihi) AS m FROM {fact_table}", [])
