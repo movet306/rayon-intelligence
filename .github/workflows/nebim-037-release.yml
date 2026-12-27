@@ -1,0 +1,191 @@
+name: Nebim 037 snapshot
+on:
+  push:
+    branches: ['ops/nebim-037-405efbb']
+    paths: ['.github/workflows/nebim-037-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: nebim-037-405efbb
+  cancel-in-progress: false
+jobs:
+  operations:
+    if: github.repository == 'movet306/rayon-intelligence' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out exactly the reviewed main commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 405efbb526f9765bb20295cee56ebeaca55183a2
+          persist-credentials: false
+      - name: Prepare the verification environment
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "405efbb526f9765bb20295cee56ebeaca55183a2"
+          python3.12 -m venv "$RUNNER_TEMP/ops"
+          "$RUNNER_TEMP/ops/bin/python" -m pip install --only-binary=:all: --quiet --disable-pip-version-check psycopg2-binary==2.9.11 python-dotenv==0.21.0 pandas==2.2.3 numpy==1.26.4
+      - name: Protect current rows and rehearse in a private schema
+        shell: bash
+        env:
+          RAYON_DATABASE_URL: ${{ secrets.RAYON_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$RAYON_DATABASE_URL" || { echo "Operations connection is not configured"; exit 1; }
+          "$RUNNER_TEMP/ops/bin/python" -u - 2>/dev/null <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+          import psycopg2
+          from scripts import etl_nebim_load as etl, verify_nebim_load as checks
+
+          BACKUP = 'nebim_backup_405efbb'
+          ORIGIN = 'public'
+          TASK = 'snapshot'
+          tables = [name for pair in etl.TABLES.values() for name in pair]
+          dims = ['dim_business_bucket', 'dim_classification_version']
+          files = ['035_nebim_lineage', '036_nebim_reporting', '037_nebim_bronze_audit']
+          phase = 'connect'
+
+          def mark(step):
+              global phase
+              phase = step
+              print('STATUS ' + step, flush=True)
+
+          def need(flag):
+              if not flag:
+                  raise RuntimeError('check failed')
+
+          def query(sql, params=None):
+              cur.execute(sql, params)
+              return cur.fetchone()[0]
+
+          def start():
+              cur.execute("SET LOCAL lock_timeout = '3s'; SET LOCAL statement_timeout = '90s'; SET LOCAL idle_in_transaction_session_timeout = '90s'; SET LOCAL search_path = public")
+              need(db.info.ssl_in_use and db.server_version >= 140000)
+              need(query("select not pg_is_in_recovery() and pg_try_advisory_xact_lock(93501,35)"))
+              need(query("select count(*)=29 from dim_business_bucket"))
+              cur.execute("SELECT bucket_name FROM dim_business_bucket")
+              need({r[0] for r in cur} == set(checks.BUCKET_RELEVANCE))
+              need(query("select count(*)=1 and bool_and(version_label='v3') from dim_classification_version where is_current"))
+              need(query("""select to_regclass('public.v_overview_signals') IS NOT NULL
+                            and to_regclass('public.nebim_horizons') IS NULL
+                            and to_regprocedure('public.nebim_party_key(text,text)') IS NULL
+                            and not exists(select from information_schema.columns where table_schema='public'
+                              and table_name=any(%s) and column_name in ('payload_hash','quantity_kg','source_system'))""", (tables,)))
+              need(query("select sum(pg_table_size(oid)) < 268435456 from pg_class where relnamespace='public'::regnamespace and relname=any(%s)", (tables,)))
+
+          def sql_file(name):
+              return Path("migrations", name + ".sql").read_text(encoding="utf-8")
+
+          views = re.findall(r"(?mi)^CREATE OR REPLACE VIEW (\w+) AS", sql_file(files[1]))
+          need(len(views) >= 20)
+
+          def snapshot():
+              mark("private pre-upgrade snapshot")
+              cur.execute(f"CREATE SCHEMA {BACKUP}")
+              cur.execute(f"REVOKE ALL ON SCHEMA {BACKUP} FROM PUBLIC")
+              cur.execute(f"COMMENT ON SCHEMA {BACKUP} IS 'Operations before 035-037, main 405efbb. Original invoice rows, reference data and report definitions.'")
+              for name in tables+dims:
+                  cur.execute(f"CREATE TABLE {BACKUP}.{name} AS TABLE public.{name}")
+              cur.execute(f"""CREATE TABLE {BACKUP}.view_definitions AS
+                  SELECT relname, pg_get_viewdef(oid, false) AS definition FROM pg_class
+                  WHERE relnamespace='public'::regnamespace and relkind IN ('v','m') and relname=any(%s)""",
+                  (views+['dim_counterparty_mv', 'dim_counterparty'],))
+              cur.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA {BACKUP} FROM PUBLIC")
+
+          def compare():
+              mark("validate snapshot against source")
+              for name in tables+dims:
+                  key = ('bronze_id' if name.startswith('bronze') else 'fact_id' if name.startswith('fact')
+                         else 'bucket_id' if name=='dim_business_bucket' else 'version_id')
+                  need(query(f"""SELECT NOT EXISTS(SELECT FROM public.{name} p FULL JOIN {BACKUP}.{name} s USING ({key})
+                                WHERE p.{key} IS NULL OR s.{key} IS NULL OR p.* IS DISTINCT FROM s.*)"""))
+              need(query(f"""SELECT NOT EXISTS (SELECT FROM {BACKUP}.view_definitions d
+                    LEFT JOIN pg_class c ON c.relname=d.relname AND c.relnamespace='public'::regnamespace
+                    WHERE pg_get_viewdef(c.oid,false) IS DISTINCT FROM d.definition)"""))
+              need(query(f"SELECT count(*)>10 FROM {BACKUP}.view_definitions"))
+
+          def upgrade():
+              for name in files:
+                  mark(name)
+                  sql=sql_file(name)
+                  # Only remove the outer transaction delimiters of the pinned migrations.
+                  need(sql.count('BEGIN;')==1 and sql.count('COMMIT;')==1 and sql.strip().endswith('COMMIT;'))
+                  cur.execute(sql.split('BEGIN;',1)[1].rsplit('COMMIT;',1)[0])
+
+          def validate(rehearsal):
+              mark("lineage, audit and report checks")
+              etl.check_integrity(cur)
+              for side,(bronze,fact) in etl.TABLES.items():
+                  ref = ORIGIN if rehearsal else BACKUP
+                  need(query(f"""SELECT NOT EXISTS(SELECT FROM {bronze} b FULL JOIN {ref}.{bronze} s USING (bronze_id)
+                      WHERE b.bronze_id IS NULL OR s.bronze_id IS NULL OR b.source_system IS DISTINCT FROM 'nebim_v3'
+                         OR b.source_updated_at IS NOT NULL OR b.source_record_id IS NOT NULL OR b.extracted_at IS NOT NULL
+                         OR (b.load_batch_id,b.loaded_at,b.source_row_id) IS DISTINCT FROM (s.load_batch_id,s.loaded_at,s.source_row_id)
+                         OR b.payload_hash IS DISTINCT FROM nebim_payload_hash({', '.join('s.'+x for x in etl.BRONZE_COL_MAP.values())}))"""))
+                  need(query(f"""SELECT NOT EXISTS(SELECT FROM {fact} f FULL JOIN {ref}.{fact} s USING (fact_id)
+                      WHERE f.fact_id IS NULL OR s.fact_id IS NULL OR f.net_tutar_y IS NULL OR f.fatura_tarihi IS NULL
+                         OR f.business_bucket IS DISTINCT FROM s.business_bucket OR f.net_tutar_y IS DISTINCT FROM s.net_tutar_y)"""))
+                  if rehearsal:
+                      mark("check v3 rules " + side)
+                      checks.verify_rules(cur,side)
+              mark("reconcile revenue and read KPI views")
+              need(query("SELECT NOT EXISTS(SELECT FROM v_monthly_revenue_core WHERE net_revenue_tl IS DISTINCT FROM gross_revenue_tl - total_contra_tl)"))
+              for view in ['v_procurement_kpis','v_cost_kpis','v_revenue_kpis','v_overview_signals']:
+                  need(query(f"SELECT EXISTS(SELECT * FROM {view})"))
+
+          def run():
+              with db:
+                  start()
+                  if TASK == "snapshot":
+                      snapshot()
+                      compare()
+                      mark("rehearse in isolated schema")
+                      cur.execute(f"SAVEPOINT original_copy; SET LOCAL search_path = {BACKUP}")
+                      need(query("SELECT current_schema()") == BACKUP)
+                      base=sql_file("010_gold_views_operations")
+                      cur.execute(base[base.index('CREATE VIEW v_monthly_procurement_by_bucket AS'):base.index('CREATE VIEW v_monthly_revenue_core AS')])
+                      src=sql_file("014_dim_counterparty_mv")
+                      cur.execute(src[src.index("CREATE MATERIALIZED VIEW dim_counterparty_mv AS"):])
+                      upgrade()
+                      validate(True)
+                      cur.execute("ROLLBACK TO SAVEPOINT original_copy")
+                      compare()
+                  elif TASK == "apply":
+                      mark("lock Operations and check for intervening changes")
+                      cur.execute("LOCK TABLE " + ", ".join(tables+dims) + " IN SHARE ROW EXCLUSIVE MODE")
+                      compare()
+                      upgrade()
+                      validate(False)
+                  else:
+                      raise RuntimeError('Unknown mode')
+              mark(TASK + " committed")
+              if TASK == "apply":
+                  db.set_session(readonly=True)
+                  mark("verify committed database")
+                  checks.verify(db)
+                  mark("verified 035 036 037")
+
+          try:
+              db=psycopg2.connect(os.environ["RAYON_DATABASE_URL"], sslmode="require", connect_timeout=15, application_name="nebim_037_"+TASK)
+              try:
+                  with db.cursor() as cur:
+                      run()
+              finally:
+                  db.close()
+          except Exception as e:
+              detail = ""
+              if isinstance(e, ValueError):
+                  for field in etl.FACT_DERIVED_COLS:
+                      if str(e).endswith('in ' + field):
+                          detail = ' field ' + field
+              if isinstance(e,psycopg2.Error) and e.pgcode:
+                  detail = " SQLSTATE " + e.pgcode
+                  if e.pgcode=="P0001":
+                      if "Overlapping historical" in str(e): detail += " overlapping batches"
+                      if "Incomplete or mismatched" in str(e): detail += " source mismatch"
+              print("STATUS stopped at " + phase + " " + type(e).__name__ + detail,flush=True)
+              sys.exit(1)
+          PY
